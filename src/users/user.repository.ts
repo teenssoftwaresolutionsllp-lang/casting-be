@@ -30,16 +30,18 @@ export class UserRepository {
 
   async createWithTerms(
     user: typeof schema.users.$inferInsert,
-    termsVersion: string,
+    termsVersion: string | null,
     moderationReason = 'manual_review_required',
   ) {
     return this.db.transaction(async (tx) => {
       const [created] = await tx.insert(schema.users).values(user).returning();
-      await tx.insert(schema.termsAcceptances).values({
-        userId: created.id,
-        accepted: true,
-        termsVersion,
-      });
+      if (termsVersion) {
+        await tx.insert(schema.termsAcceptances).values({
+          userId: created.id,
+          accepted: true,
+          termsVersion,
+        });
+      }
       await tx.insert(schema.moderationRecords).values({
         targetType: 'profile',
         targetId: created.id,

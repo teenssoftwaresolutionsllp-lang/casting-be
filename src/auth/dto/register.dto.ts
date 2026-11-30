@@ -19,10 +19,18 @@ import {
 import { USER_ROLES } from '../../users/user-roles';
 
 export class RegisterDto {
-  @ApiProperty({ example: true, description: 'Must be true to create an account.' })
+  @ApiPropertyOptional({
+    example: true,
+    description:
+      'Newer clients must send true. Omitted values are accepted for older app versions.',
+  })
+  @Transform(({ value }) =>
+    value === 'true' ? true : value === 'false' ? false : value,
+  )
+  @IsOptional()
   @IsBoolean()
   @Equals(true)
-  termsAccepted: boolean;
+  termsAccepted?: boolean;
 
   @ApiPropertyOptional({ example: '1.0' })
   @IsOptional()

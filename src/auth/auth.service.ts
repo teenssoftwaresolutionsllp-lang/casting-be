@@ -29,10 +29,10 @@ export class AuthService {
   ) {}
 
   async register(dto: RegisterDto) {
-    const termsVersion = this.requireTermsAcceptance(
-      dto.termsAccepted,
-      dto.termsVersion,
-    );
+    const termsVersion =
+      dto.termsAccepted === undefined
+        ? null
+        : this.requireTermsAcceptance(dto.termsAccepted, dto.termsVersion);
     const email = dto.email?.trim() || null;
     if (email) {
       const existing = await this.userRepository.findByEmail(email);

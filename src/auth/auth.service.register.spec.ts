@@ -44,4 +44,40 @@ describe('AuthService registration', () => {
       expect.objectContaining({ email: '' }),
     );
   });
+
+  it('allows legacy signup without claiming Terms acceptance', async () => {
+    const userRepository = {
+      findByUsername: jest.fn().mockResolvedValue(null),
+      findByMobile: jest.fn().mockResolvedValue(null),
+      findByEmail: jest.fn(),
+      generateTrkCode: jest.fn().mockResolvedValue('TRK260002'),
+      createWithTerms: jest.fn().mockImplementation(async (user) => ({
+        id: 'legacy-user',
+        ...user,
+      })),
+    };
+    const jwtService = { signAsync: jest.fn().mockResolvedValue('token') };
+    const service = new AuthService(
+      userRepository as any,
+      jwtService as any,
+      {} as any,
+      { sendTextEmail: jest.fn() } as any,
+    );
+
+    await expect(
+      service.register({
+        username: 'legacy_user',
+        password: 'Password123!',
+        role: 'artist',
+        mobile: '9876543211',
+        age: 28,
+        gender: 'Female',
+      }),
+    ).resolves.toMatchObject({ token: 'token' });
+
+    expect(userRepository.createWithTerms).toHaveBeenCalledWith(
+      expect.objectContaining({ username: 'legacy_user' }),
+      null,
+    );
+  });
 });
