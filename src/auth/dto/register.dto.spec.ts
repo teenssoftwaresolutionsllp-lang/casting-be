@@ -9,6 +9,7 @@ describe('RegisterDto', () => {
       const dto = plainToInstance(RegisterDto, {
         username: 'jane_doe',
         password: 'Password123!',
+        termsAccepted: true,
         role: 'artist',
         mobile: '9876543210',
         age: 28,
@@ -19,4 +20,19 @@ describe('RegisterDto', () => {
       await expect(validate(dto)).resolves.toHaveLength(0);
     },
   );
+
+  it('requires explicit Terms of Use acceptance', async () => {
+    const dto = plainToInstance(RegisterDto, {
+      username: 'jane_doe',
+      password: 'Password123!',
+      role: 'artist',
+      mobile: '9876543210',
+      age: 28,
+      gender: 'Female',
+    });
+
+    await expect(validate(dto)).resolves.toEqual(
+      expect.arrayContaining([expect.objectContaining({ property: 'termsAccepted' })]),
+    );
+  });
 });

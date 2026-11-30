@@ -7,6 +7,7 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { JwtAuthGuard } from './jwt-auth.guard';
 
 jest.mock('./firebase.service', () => ({
   FirebaseService: jest.fn().mockImplementation(() => ({
@@ -154,7 +155,10 @@ describe('AuthController', () => {
             { provide: AuthService, useValue: authService },
             { provide: JwtService, useValue: {} },
           ],
-        }).compile();
+        })
+          .overrideGuard(JwtAuthGuard)
+          .useValue({ canActivate: () => true })
+          .compile();
 
         app = moduleFixture.createNestApplication();
         await app.init();

@@ -7,7 +7,7 @@ describe('AuthService registration', () => {
       findByMobile: jest.fn().mockResolvedValue(null),
       findByEmail: jest.fn(),
       generateTrkCode: jest.fn().mockResolvedValue('TRK260001'),
-      create: jest.fn().mockImplementation(async (user) => ({
+      createWithTerms: jest.fn().mockImplementation(async (user) => ({
         id: 'new-user',
         ...user,
       })),
@@ -17,6 +17,7 @@ describe('AuthService registration', () => {
       userRepository as any,
       jwtService as any,
       {} as any,
+      { sendTextEmail: jest.fn() } as any,
     );
 
     await expect(
@@ -24,6 +25,7 @@ describe('AuthService registration', () => {
         username: 'jane_doe',
         password: 'Password123!',
         role: 'artist',
+        termsAccepted: true,
         mobile: '9876543210',
         age: 28,
         gender: 'Female',
@@ -34,8 +36,9 @@ describe('AuthService registration', () => {
     });
 
     expect(userRepository.findByEmail).not.toHaveBeenCalled();
-    expect(userRepository.create).toHaveBeenCalledWith(
+    expect(userRepository.createWithTerms).toHaveBeenCalledWith(
       expect.objectContaining({ email: null }),
+      '1.0',
     );
     expect(jwtService.signAsync).toHaveBeenCalledWith(
       expect.objectContaining({ email: '' }),

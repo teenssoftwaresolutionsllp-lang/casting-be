@@ -17,7 +17,7 @@ describe('AuthService - Google Login', () => {
     mockUserRepo = {
       findByEmail: jest.fn(),
       findByMobile: jest.fn(),
-      create: jest.fn(),
+      createWithTerms: jest.fn(),
       generateTrkCode: jest.fn().mockResolvedValue('TRK-001'),
     };
     mockJwtService = {
@@ -31,6 +31,7 @@ describe('AuthService - Google Login', () => {
       mockUserRepo,
       mockJwtService,
       mockFirebaseService,
+      { sendTextEmail: jest.fn() } as any,
     );
   });
 
@@ -56,7 +57,7 @@ describe('AuthService - Google Login', () => {
     expect(result.message).toBe('Google login successful');
     expect(result.user.id).toBe('user-uuid-1');
     expect(result.user.email).toBe('existing@example.com');
-    expect(mockUserRepo.create).not.toHaveBeenCalled();
+    expect(mockUserRepo.createWithTerms).not.toHaveBeenCalled();
     expect(mockJwtService.signAsync).toHaveBeenCalledWith({
       sub: 'user-uuid-1',
       email: 'existing@example.com',
@@ -73,24 +74,28 @@ describe('AuthService - Google Login', () => {
     });
 
     mockUserRepo.findByEmail.mockResolvedValue(null);
-    mockUserRepo.create.mockImplementation((userData: any) => ({
+    mockUserRepo.createWithTerms.mockImplementation((userData: any) => ({
       id: 'new-user-uuid',
       ...userData,
     }));
 
-    const result = await authService.googleLogin({ idToken: 'valid-new-token' });
+    const result = await authService.googleLogin({
+      idToken: 'valid-new-token',
+      termsAccepted: true,
+    });
 
     expect(result.token).toBe('mock-backend-jwt-token');
     expect(result.message).toBe('Google login successful');
     expect(result.user.id).toBe('new-user-uuid');
     expect(result.user.email).toBe('newuser@gmail.com');
-    expect(mockUserRepo.create).toHaveBeenCalledWith(
+    expect(mockUserRepo.createWithTerms).toHaveBeenCalledWith(
       expect.objectContaining({
         email: 'newuser@gmail.com',
         fullName: 'New Google User',
         role: 'artist',
         profilePhoto: 'https://example.com/new-pic.jpg',
       }),
+      '1.0',
     );
   });
 

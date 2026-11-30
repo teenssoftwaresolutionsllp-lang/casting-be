@@ -4,6 +4,7 @@ import { NotificationService } from '../notifications/notification.service.js';
 import { CreateVideoDto } from './dto/create-video.dto.js';
 import { CreateCommentDto } from './dto/create-comment.dto.js';
 import { S3Service } from '../storage/s3.service.js';
+import { screenUgcText } from '../moderation/content-screening.js';
 
 @Injectable()
 export class VideoService {
@@ -16,14 +17,19 @@ export class VideoService {
   ) {}
 
   async createVideo(creatorId: string, dto: CreateVideoDto) {
-    const created = await this.videoRepository.create({
-      creatorId,
-      category: dto.category,
-      title: dto.title,
-      desc: dto.desc,
-      url: dto.url,
-      thumb: dto.thumb,
-    });
+    const screening = screenUgcText(dto.title, dto.desc);
+    const created = await this.videoRepository.create(
+      {
+        creatorId,
+        category: dto.category,
+        title: dto.title,
+        desc: dto.desc,
+        url: dto.url,
+        thumb: dto.thumb,
+        moderationStatus: 'pending',
+      },
+      ...(screening.flagged ? [screening.reason] : []),
+    );
     return {
       ...created,
       key: created.url,
@@ -47,11 +53,15 @@ export class VideoService {
       );
     }
 
+    const blockedUserIds = userId
+      ? await this.videoRepository.getBlockedUserIds(userId)
+      : [];
     const list = await this.videoRepository.findAllWithUserLike(
       userId,
       category,
       pagination,
       excludePhotos,
+      blockedUserIds,
     );
 
     return Promise.all(
@@ -78,6 +88,27 @@ export class VideoService {
   async findOne(id: string, userId?: string) {
     const v = await this.videoRepository.findById(id);
     if (!v) {
+      throw new NotFoundException(`Video with ID ${id} not found.`);
+    }
+    if (v.moderationStatus === 'removed') {
+      throw new NotFoundException(`Video with ID ${id} not found.`);
+    }
+    if (v.moderationStatus === 'pending' && v.creatorId !== userId) {
+      throw new NotFoundException(`Video with ID ${id} not found.`);
+    }
+    if (
+      (v.creatorAccountStatus !== undefined &&
+        v.creatorAccountStatus !== 'active') ||
+      (v.creatorProfileModerationStatus !== undefined &&
+        v.creatorProfileModerationStatus !== 'approved' &&
+        v.creatorId !== userId)
+    ) {
+      throw new NotFoundException(`Video with ID ${id} not found.`);
+    }
+    if (
+      userId &&
+      (await this.videoRepository.isBlockedEitherWay(userId, v.creatorId))
+    ) {
       throw new NotFoundException(`Video with ID ${id} not found.`);
     }
     const liked = userId
@@ -107,6 +138,9 @@ export class VideoService {
     if (!video) {
       throw new NotFoundException(`Video with ID ${videoId} not found.`);
     }
+    if (video.moderationStatus === 'removed') {
+      throw new NotFoundException(`Video with ID ${videoId} not found.`);
+    }
     if (video.creatorId !== userId) {
       throw new ForbiddenException('You can only delete your own posts.');
     }
@@ -129,6 +163,19 @@ export class VideoService {
   async toggleLikeVideo(videoId: string, userId: string) {
     const video = await this.videoRepository.findById(videoId);
     if (!video) {
+      throw new NotFoundException(`Video with ID ${videoId} not found.`);
+    }
+    if (
+      (video.moderationStatus !== undefined &&
+        video.moderationStatus !== 'approved') ||
+      (video.creatorAccountStatus !== undefined &&
+        video.creatorAccountStatus !== 'active') ||
+      (video.creatorProfileModerationStatus !== undefined &&
+        video.creatorProfileModerationStatus !== 'approved')
+    ) {
+      throw new NotFoundException(`Video with ID ${videoId} not found.`);
+    }
+    if (await this.videoRepository.isBlockedEitherWay(userId, video.creatorId)) {
       throw new NotFoundException(`Video with ID ${videoId} not found.`);
     }
 
@@ -163,9 +210,25 @@ export class VideoService {
     }
   }
 
-  async incrementViews(videoId: string) {
+  async incrementViews(videoId: string, userId?: string) {
     const video = await this.videoRepository.findById(videoId);
     if (!video) {
+      throw new NotFoundException(`Video with ID ${videoId} not found.`);
+    }
+    if (
+      (video.moderationStatus !== undefined &&
+        video.moderationStatus !== 'approved') ||
+      (video.creatorAccountStatus !== undefined &&
+        video.creatorAccountStatus !== 'active') ||
+      (video.creatorProfileModerationStatus !== undefined &&
+        video.creatorProfileModerationStatus !== 'approved')
+    ) {
+      throw new NotFoundException(`Video with ID ${videoId} not found.`);
+    }
+    if (
+      userId &&
+      (await this.videoRepository.isBlockedEitherWay(userId, video.creatorId))
+    ) {
       throw new NotFoundException(`Video with ID ${videoId} not found.`);
     }
     await this.videoRepository.incrementViews(videoId);
@@ -174,7 +237,30 @@ export class VideoService {
 
   // Comments business logic
   async getComments(videoId: string, userId?: string) {
-    const commentsList = await this.videoRepository.getCommentsWithUserLike(videoId, userId);
+    const video = await this.videoRepository.findById(videoId);
+    if (
+      !video ||
+      video.moderationStatus === 'removed' ||
+      (video.moderationStatus === 'pending' && video.creatorId !== userId) ||
+      (video.creatorAccountStatus !== undefined &&
+        video.creatorAccountStatus !== 'active') ||
+      (video.creatorProfileModerationStatus !== undefined &&
+        video.creatorProfileModerationStatus !== 'approved' &&
+        video.creatorId !== userId)
+    ) {
+      throw new NotFoundException(`Video with ID ${videoId} not found.`);
+    }
+    const blockedUserIds = userId
+      ? await this.videoRepository.getBlockedUserIds(userId)
+      : [];
+    if (userId && blockedUserIds.includes(video.creatorId)) {
+      throw new NotFoundException(`Video with ID ${videoId} not found.`);
+    }
+    const commentsList = await this.videoRepository.getCommentsWithUserLike(
+      videoId,
+      userId,
+      blockedUserIds,
+    );
 
     return Promise.all(
       commentsList.map(async (c) => ({
@@ -197,21 +283,32 @@ export class VideoService {
     if (!video) {
       throw new NotFoundException(`Video with ID ${videoId} not found.`);
     }
-
-    const comment = await this.videoRepository.createComment({ videoId, userId, text: dto.text });
-
-    if (video.creatorId !== userId) {
-      // POST_COMMENTED notification + FCM push
-      this.notificationService
-        .createNotification(video.creatorId, 'New comment', 'Someone commented on your post.', {
-          actorId: userId,
-          type: 'POST_COMMENTED',
-          entityType: 'VIDEO',
-          entityId: videoId,
-        })
-        .catch(() => undefined);
+    if (
+      (video.moderationStatus !== undefined &&
+        video.moderationStatus !== 'approved') ||
+      (video.creatorAccountStatus !== undefined &&
+        video.creatorAccountStatus !== 'active') ||
+      (video.creatorProfileModerationStatus !== undefined &&
+        video.creatorProfileModerationStatus !== 'approved')
+    ) {
+      throw new NotFoundException(`Video with ID ${videoId} not found.`);
+    }
+    if (
+      await this.videoRepository.isBlockedEitherWay(userId, video.creatorId)
+    ) {
+      throw new ForbiddenException('You cannot interact with a blocked account.');
     }
 
+    const screening = screenUgcText(dto.text);
+    const comment = await this.videoRepository.createComment(
+      {
+        videoId,
+        userId,
+        text: dto.text,
+        moderationStatus: 'pending',
+      },
+      ...(screening.flagged ? [screening.reason] : []),
+    );
     return comment;
   }
 
@@ -219,6 +316,20 @@ export class VideoService {
     const comment = await this.videoRepository.getCommentById(commentId);
     if (!comment) {
       throw new NotFoundException(`Comment with ID ${commentId} not found.`);
+    }
+    if (
+      comment.moderationStatus !== 'approved' ||
+      (comment.authorAccountStatus !== undefined &&
+        comment.authorAccountStatus !== 'active') ||
+      (comment.videoModerationStatus !== undefined &&
+        comment.videoModerationStatus !== 'approved')
+    ) {
+      throw new NotFoundException(`Comment with ID ${commentId} not found.`);
+    }
+    if (
+      await this.videoRepository.isBlockedEitherWay(userId, comment.userId)
+    ) {
+      throw new ForbiddenException('You cannot interact with a blocked account.');
     }
 
     const liked = await this.videoRepository.hasLikedComment(commentId, userId);

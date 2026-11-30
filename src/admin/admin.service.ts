@@ -211,6 +211,10 @@ export class AdminService {
       postalCode: user.postalCode,
       languages: user.languages,
       emailVerified: user.emailVerified,
+      accountStatus: user.accountStatus,
+      suspendedUntil: user.suspendedUntil,
+      statusReason: user.statusReason,
+      profileModerationStatus: user.profileModerationStatus,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
       stats: {

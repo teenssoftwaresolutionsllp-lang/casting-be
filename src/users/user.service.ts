@@ -1,7 +1,14 @@
-import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+  Optional,
+} from '@nestjs/common';
 import { UserRepository } from './user.repository';
 import { NotificationService } from '../notifications/notification.service';
 import { S3Service } from '../storage/s3.service.js';
+import { screenUgcText } from '../moderation/content-screening.js';
 
 @Injectable()
 export class UserService {
@@ -49,11 +56,56 @@ export class UserService {
   }
 
   async updateProfile(id: string, updateData: any) {
-    // prevent updating email, password or id from public profile update endpoint
-    delete updateData.password;
-    delete updateData.email;
-    delete updateData.id;
-    return this.userRepository.update(id, updateData);
+    if (!updateData || typeof updateData !== 'object' || Array.isArray(updateData)) {
+      throw new BadRequestException('Profile update must be a JSON object.');
+    }
+    const updates: Record<string, unknown> = {};
+    for (const field of this.profileFields) {
+      if (Object.prototype.hasOwnProperty.call(updateData, field)) {
+        updates[field] = updateData[field];
+      }
+    }
+    if (!Object.keys(updates).length) {
+      throw new BadRequestException('No supported profile fields were supplied.');
+    }
+
+    for (const field of ['username', 'bio', 'fullName', 'stageName'] as const) {
+      const value = updates[field];
+      if (value !== undefined && value !== null) {
+        if (typeof value !== 'string') {
+          throw new BadRequestException(`${field} must be a string.`);
+        }
+        const cleaned = value.trim();
+        const maxLength = field === 'bio' ? 5000 : 100;
+        if (!cleaned || cleaned.length > maxLength) {
+          throw new BadRequestException(
+            `${field} must contain between 1 and ${maxLength} characters.`,
+          );
+        }
+        updates[field] = cleaned;
+      }
+    }
+
+    const needsReview = ['username', 'bio', 'fullName', 'stageName'].some((field) =>
+      Object.prototype.hasOwnProperty.call(updates, field),
+    );
+    const screening = needsReview
+      ? screenUgcText(
+          updates.username as string | undefined,
+          updates.bio as string | undefined,
+          updates.fullName as string | undefined,
+          updates.stageName as string | undefined,
+        )
+      : null;
+    const updated = needsReview
+      ? await this.userRepository.updateProfileWithReview(
+          id,
+          updates,
+          ...(screening?.flagged ? [screening.reason] : []),
+        )
+      : await this.userRepository.update(id, updates);
+    if (!updated) throw new NotFoundException('User not found.');
+    return updated;
   }
 
   async getProfileCompletion(id: string) {
@@ -78,6 +130,21 @@ export class UserService {
 
   async getPublicProfile(currentUserId: string | undefined, targetUserId: string) {
     const user = await this.findById(targetUserId);
+    if (
+      user.accountStatus !== 'active' ||
+      user.profileModerationStatus !== 'approved'
+    ) {
+      throw new NotFoundException('User profile not found.');
+    }
+    if (
+      currentUserId &&
+      (await this.userRepository.isBlockedEitherWay(
+        currentUserId,
+        targetUserId,
+      ))
+    ) {
+      throw new NotFoundException('User profile not found.');
+    }
 
     const [followers, following, videosCount, isFollowing] = await Promise.all([
       this.userRepository.getFollowersCount(targetUserId),
@@ -151,7 +218,14 @@ export class UserService {
   }
 
   async exploreCreators(currentUserId: string | undefined, query?: string, category?: string) {
-    const creators = await this.userRepository.exploreTalent(query, category);
+    const blockedIds = currentUserId
+      ? await this.userRepository.getBlockedUserIds(currentUserId)
+      : [];
+    const creators = await this.userRepository.exploreTalent(
+      query,
+      category,
+      blockedIds,
+    );
 
     if (!creators.length) {
       return [];
@@ -194,6 +268,9 @@ export class UserService {
     if (followerId === followingId) {
       throw new BadRequestException('You cannot follow yourself');
     }
+    if (await this.userRepository.isBlockedEitherWay(followerId, followingId)) {
+      throw new ForbiddenException('You cannot follow a blocked account.');
+    }
     const alreadyFollowing = await this.userRepository.isFollowing(followerId, followingId);
     if (alreadyFollowing) {
       await this.userRepository.unfollowUser(followerId, followingId);
@@ -218,6 +295,37 @@ export class UserService {
 
       return { following: true };
     }
+  }
+
+  async blockUser(blockerId: string, blockedUserId: string) {
+    if (blockerId === blockedUserId) {
+      throw new BadRequestException('You cannot block yourself.');
+    }
+    const blockedUser = await this.userRepository.findById(blockedUserId);
+    if (!blockedUser) throw new NotFoundException('User not found.');
+    await this.userRepository.blockUser(blockerId, blockedUserId);
+    return { blocked: true, userId: blockedUserId };
+  }
+
+  async unblockUser(blockerId: string, blockedUserId: string) {
+    const removed = await this.userRepository.unblockUser(
+      blockerId,
+      blockedUserId,
+    );
+    return { blocked: false, userId: blockedUserId, changed: removed };
+  }
+
+  async getBlockedUsers(userId: string) {
+    return Promise.all(
+      (await this.userRepository.listBlockedUsers(userId)).map(
+        async (blocked) => ({
+          ...blocked,
+          profilePhoto:
+            (await this.s3?.resolveUrl(blocked.profilePhoto)) ||
+            blocked.profilePhoto,
+        }),
+      ),
+    );
   }
 
   private formatCount(num: number): string {

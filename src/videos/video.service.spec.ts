@@ -11,6 +11,8 @@ describe('VideoService', () => {
     addLike: jest.Mock;
     removeLike: jest.Mock;
     createComment: jest.Mock;
+    getBlockedUserIds: jest.Mock;
+    isBlockedEitherWay: jest.Mock;
   };
   let notificationService: {
     createNotification: jest.Mock;
@@ -32,6 +34,8 @@ describe('VideoService', () => {
       addLike: jest.fn(),
       removeLike: jest.fn(),
       createComment: jest.fn(),
+      getBlockedUserIds: jest.fn().mockResolvedValue([]),
+      isBlockedEitherWay: jest.fn().mockResolvedValue(false),
     };
     notificationService = {
       createNotification: jest.fn().mockResolvedValue({}),
@@ -43,7 +47,11 @@ describe('VideoService', () => {
       resolveUrl: jest.fn().mockImplementation(async (k) => (k ? `https://s3.example.com/${k}` : null)),
       isS3Key: jest.fn().mockImplementation((k) => Boolean(k && !k.startsWith('http'))),
     };
-    service = new VideoService(repository as any, notificationService as any, s3 as any);
+    service = new VideoService(
+      repository as any,
+      notificationService as any,
+      s3 as any,
+    );
   });
 
   it('paginates the video feed using the requested limit and offset', async () => {
@@ -56,6 +64,7 @@ describe('VideoService', () => {
       undefined,
       { limit: 4, offset: 8 },
       true,
+      [],
     );
   });
 
@@ -67,6 +76,7 @@ describe('VideoService', () => {
       'Photos',
       undefined,
       false,
+      [],
     );
   });
 
@@ -161,7 +171,34 @@ describe('VideoService', () => {
     expect(repository.addLike).not.toHaveBeenCalled();
   });
 
-  it('notifies the post owner when a comment is created', async () => {
+  it('passes block exclusions to the feed query', async () => {
+    repository.getBlockedUserIds.mockResolvedValue(['blocked-user']);
+
+    await service.findAll('viewer-id');
+
+    expect(repository.findAllWithUserLike).toHaveBeenCalledWith(
+      'viewer-id',
+      undefined,
+      undefined,
+      true,
+      ['blocked-user'],
+    );
+  });
+
+  it('hides a post when either account has blocked the other', async () => {
+    repository.findById.mockResolvedValue({
+      id: 'post-id',
+      creatorId: 'blocked-user',
+      moderationStatus: 'approved',
+    });
+    repository.isBlockedEitherWay.mockResolvedValue(true);
+
+    await expect(service.findOne('post-id', 'viewer-id')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('holds a new comment for moderation before publication', async () => {
     repository.findById.mockResolvedValue({ creatorId: 'owner-id' });
     repository.createComment.mockResolvedValue({ id: 'comment-id' });
 
@@ -171,18 +208,9 @@ describe('VideoService', () => {
       videoId: 'post-id',
       userId: 'actor-id',
       text: 'Nice work',
+      moderationStatus: 'pending',
     });
-    expect(notificationService.createNotification).toHaveBeenCalledWith(
-      'owner-id',
-      'New comment',
-      'Someone commented on your post.',
-      {
-        actorId: 'actor-id',
-        type: 'POST_COMMENTED',
-        entityType: 'VIDEO',
-        entityId: 'post-id',
-      },
-    );
+    expect(notificationService.createNotification).not.toHaveBeenCalled();
   });
 
   it('does not notify when a concurrent like was already inserted', async () => {
@@ -199,5 +227,46 @@ describe('VideoService', () => {
     });
     expect(repository.addLike).toHaveBeenCalledWith('post-id', 'actor-id');
     expect(notificationService.createNotification).not.toHaveBeenCalled();
+  });
+
+  it('hides removed posts and banned creators on direct-ID access', async () => {
+    repository.findById.mockResolvedValue({
+      id: 'post-id',
+      creatorId: 'banned-user',
+      moderationStatus: 'approved',
+      creatorAccountStatus: 'banned',
+      creatorProfileModerationStatus: 'approved',
+    });
+
+    await expect(service.findOne('post-id', 'viewer-id')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+
+    repository.findById.mockResolvedValue({
+      id: 'post-id',
+      creatorId: 'owner-id',
+      moderationStatus: 'removed',
+      creatorAccountStatus: 'active',
+      creatorProfileModerationStatus: 'approved',
+    });
+
+    await expect(service.findOne('post-id', 'owner-id')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('rejects liking a comment belonging to a removed video or banned author', async () => {
+    repository.getCommentById = jest.fn().mockResolvedValue({
+      id: 'comment-id',
+      userId: 'banned-user',
+      videoId: 'post-id',
+      moderationStatus: 'approved',
+      authorAccountStatus: 'banned',
+      videoModerationStatus: 'approved',
+    });
+
+    await expect(
+      service.toggleLikeComment('comment-id', 'viewer-id'),
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 });

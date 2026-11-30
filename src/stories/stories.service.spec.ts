@@ -9,6 +9,7 @@ describe('StoriesService', () => {
     findById: jest.Mock;
     markViewed: jest.Mock;
     deleteById: jest.Mock;
+    isBlockedEitherWay: jest.Mock;
   };
   let mediaService: {
     uploadFile: jest.Mock;
@@ -26,6 +27,7 @@ describe('StoriesService', () => {
       findById: jest.fn(),
       markViewed: jest.fn(),
       deleteById: jest.fn(),
+      isBlockedEitherWay: jest.fn().mockResolvedValue(false),
     };
     mediaService = {
       uploadFile: jest.fn().mockResolvedValue({
@@ -97,5 +99,20 @@ describe('StoriesService', () => {
     await expect(service.delete('story-id', 'owner-id')).resolves.toEqual({ deleted: true });
     expect(mediaService.deleteFile).toHaveBeenCalledWith('stories/s1.jpg');
     expect(repository.deleteById).toHaveBeenCalledWith('story-id');
+  });
+
+  it('blocks direct-ID access to stories from banned creators', async () => {
+    repository.findById.mockResolvedValue({
+      id: 'story-id',
+      creatorId: 'banned-user',
+      expiresAt: new Date(Date.now() + 60_000),
+      moderationStatus: 'approved',
+      creatorAccountStatus: 'banned',
+      creatorProfileModerationStatus: 'approved',
+    });
+
+    await expect(service.markViewed('story-id', 'viewer-id')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 });

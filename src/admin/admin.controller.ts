@@ -11,17 +11,34 @@ import {
   HttpCode,
   HttpStatus,
   ParseIntPipe,
+  ParseUUIDPipe,
   DefaultValuePipe,
+  Req,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { AdminService } from './admin.service';
 import { AdminAuthGuard } from './admin-auth.guard';
 import { AdminLoginDto } from './dto/admin-login.dto';
+import { ModerationService } from '../moderation/moderation.service';
+import type { ModerationTargetType } from '../moderation/moderation.repository';
+import {
+  ReviewContentDto,
+  UpdateReportStatusDto,
+  UserModerationActionDto,
+} from '../moderation/dto/admin-moderation.dto';
+import type { Request } from 'express';
+
+interface AdminRequest extends Request {
+  adminUser: { sub: string };
+}
 
 @ApiTags('Admin')
 @Controller('admin')
 export class AdminController {
-  constructor(private readonly adminService: AdminService) {}
+  constructor(
+    private readonly adminService: AdminService,
+    private readonly moderationService: ModerationService,
+  ) {}
 
   // ==========================================
   // AUTH (No guard - public login)
@@ -47,6 +64,125 @@ export class AdminController {
   @ApiResponse({ status: 200, description: 'Returns platform-wide statistics.' })
   async getDashboard() {
     return this.adminService.getDashboard();
+  }
+
+  @Get('reports')
+  @UseGuards(AdminAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'List and filter user-submitted content reports' })
+  @ApiQuery({ name: 'status', required: false })
+  @ApiQuery({ name: 'startDate', required: false })
+  @ApiQuery({ name: 'endDate', required: false })
+  async listReports(
+    @Query('status') status?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
+    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit = 20,
+  ) {
+    return this.moderationService.listReports({
+      status,
+      startDate,
+      endDate,
+      page,
+      limit,
+    });
+  }
+
+  @Get('reports/:id')
+  @UseGuards(AdminAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'View report, reported content, reporter, and owner' })
+  async getReportDetails(@Param('id', ParseUUIDPipe) id: string) {
+    return this.moderationService.getReportDetails(id);
+  }
+
+  @Patch('reports/:id/status')
+  @UseGuards(AdminAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Mark a report as reviewing or dismiss it' })
+  async updateReportStatus(
+    @Req() request: AdminRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateReportStatusDto,
+  ) {
+    return this.moderationService.updateReportStatus(
+      request.adminUser.sub,
+      id,
+      dto.status,
+      dto.reason,
+    );
+  }
+
+  @Get('moderation/queue')
+  @UseGuards(AdminAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'List content held for pre-publication review' })
+  @ApiQuery({ name: 'status', required: false, enum: ['pending', 'approved', 'removed'] })
+  @ApiQuery({ name: 'targetType', required: false, enum: ['video', 'comment', 'story', 'story_reply', 'profile', 'message'] })
+  async getModerationQueue(
+    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit = 20,
+    @Query('offset', new DefaultValuePipe(0), ParseIntPipe) offset = 0,
+    @Query('status') status: 'pending' | 'approved' | 'removed' = 'pending',
+    @Query('targetType') targetType?: ModerationTargetType,
+  ) {
+    return this.moderationService.getReviewQueue(limit, offset, status, targetType);
+  }
+
+  @Get('moderation/actions')
+  @UseGuards(AdminAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Audit moderation actions' })
+  async getModerationActions(
+    @Query('targetType') targetType?: string,
+    @Query('targetId') targetId?: string,
+    @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit = 50,
+    @Query('offset', new DefaultValuePipe(0), ParseIntPipe) offset = 0,
+  ) {
+    return this.moderationService.listActions(
+      targetType,
+      targetId,
+      limit,
+      offset,
+    );
+  }
+
+  @Patch('moderation/content/:targetType/:targetId')
+  @UseGuards(AdminAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Approve, remove, or restore a reported item' })
+  async reviewContent(
+    @Req() request: AdminRequest,
+    @Param('targetType') targetType: ModerationTargetType,
+    @Param('targetId', ParseUUIDPipe) targetId: string,
+    @Body() dto: ReviewContentDto,
+  ) {
+    return this.moderationService.reviewContent(
+      request.adminUser.sub,
+      targetType,
+      targetId,
+      dto.action,
+      dto.reason,
+      dto.reportId,
+    );
+  }
+
+  @Post('users/:id/moderation')
+  @UseGuards(AdminAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Warn, suspend, ban, or restore a user account' })
+  async moderateUser(
+    @Req() request: AdminRequest,
+    @Param('id', ParseUUIDPipe) userId: string,
+    @Body() dto: UserModerationActionDto,
+  ) {
+    return this.moderationService.takeAccountAction(
+      request.adminUser.sub,
+      userId,
+      dto.action,
+      dto.reason,
+      dto.durationDays,
+    );
   }
 
   // ==========================================

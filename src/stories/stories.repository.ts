@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, notInArray, or, sql } from 'drizzle-orm';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { DRIZZLE_DB } from '../db/db.module';
 import * as schema from '../db/schema';
@@ -12,16 +12,40 @@ export class StoriesRepository {
   ) {}
 
   async create(story: typeof schema.stories.$inferInsert) {
-    const [created] = await this.db.insert(schema.stories).values(story).returning();
-    return created;
+    return this.db.transaction(async (tx) => {
+      const [created] = await tx.insert(schema.stories).values(story).returning();
+      if (story.moderationStatus === 'pending') {
+        await tx.insert(schema.moderationRecords).values({
+          targetType: 'story',
+          targetId: created.id,
+          submitterId: created.creatorId,
+          status: 'pending',
+          reason: 'manual_review_required',
+        });
+      }
+      return created;
+    });
   }
 
   async getFeed(viewerId: string | undefined, limit: number, offset: number) {
     const now = new Date();
+    const blockedUserIds = viewerId
+      ? await this.getBlockedUserIds(viewerId)
+      : [];
+    const creatorConditions = [
+      gt(schema.stories.expiresAt, now),
+      eq(schema.stories.moderationStatus, 'approved'),
+      eq(schema.users.accountStatus, 'active'),
+      eq(schema.users.profileModerationStatus, 'approved'),
+    ];
+    if (blockedUserIds.length) {
+      creatorConditions.push(notInArray(schema.stories.creatorId, blockedUserIds));
+    }
     const creators = await this.db
       .select({ creatorId: schema.stories.creatorId })
       .from(schema.stories)
-      .where(gt(schema.stories.expiresAt, now))
+      .innerJoin(schema.users, eq(schema.stories.creatorId, schema.users.id))
+      .where(and(...creatorConditions))
       .groupBy(schema.stories.creatorId)
       .orderBy(desc(sql`max(${schema.stories.createdAt})`))
       .limit(limit + 1)
@@ -55,7 +79,18 @@ export class StoriesRepository {
           viewerId ? eq(schema.storyViews.viewerId, viewerId) : sql`false`,
         ),
       )
-      .where(and(gt(schema.stories.expiresAt, now), inArray(schema.stories.creatorId, creatorIds)))
+      .where(
+        and(
+          gt(schema.stories.expiresAt, now),
+          eq(schema.stories.moderationStatus, 'approved'),
+          eq(schema.users.accountStatus, 'active'),
+          eq(schema.users.profileModerationStatus, 'approved'),
+          inArray(schema.stories.creatorId, creatorIds),
+          ...(blockedUserIds.length
+            ? [notInArray(schema.stories.creatorId, blockedUserIds)]
+            : []),
+        ),
+      )
       .orderBy(desc(schema.stories.createdAt));
 
     const grouped = new Map<string, {
@@ -107,11 +142,60 @@ export class StoriesRepository {
 
   async findById(id: string) {
     const [story] = await this.db
-      .select()
+      .select({
+        id: schema.stories.id,
+        creatorId: schema.stories.creatorId,
+        mediaUrl: schema.stories.mediaUrl,
+        mediaType: schema.stories.mediaType,
+        expiresAt: schema.stories.expiresAt,
+        moderationStatus: schema.stories.moderationStatus,
+        createdAt: schema.stories.createdAt,
+        creatorAccountStatus: schema.users.accountStatus,
+        creatorProfileModerationStatus: schema.users.profileModerationStatus,
+      })
       .from(schema.stories)
+      .leftJoin(schema.users, eq(schema.stories.creatorId, schema.users.id))
       .where(eq(schema.stories.id, id))
       .limit(1);
     return story || null;
+  }
+
+  async getBlockedUserIds(userId: string): Promise<string[]> {
+    const rows = await this.db
+      .select({
+        blockerId: schema.userBlocks.blockerId,
+        blockedUserId: schema.userBlocks.blockedUserId,
+      })
+      .from(schema.userBlocks)
+      .where(
+        or(
+          eq(schema.userBlocks.blockerId, userId),
+          eq(schema.userBlocks.blockedUserId, userId),
+        ),
+      );
+    return rows.map((row) =>
+      row.blockerId === userId ? row.blockedUserId : row.blockerId,
+    );
+  }
+
+  async isBlockedEitherWay(userId: string, otherUserId: string) {
+    const [block] = await this.db
+      .select({ blockerId: schema.userBlocks.blockerId })
+      .from(schema.userBlocks)
+      .where(
+        or(
+          and(
+            eq(schema.userBlocks.blockerId, userId),
+            eq(schema.userBlocks.blockedUserId, otherUserId),
+          ),
+          and(
+            eq(schema.userBlocks.blockerId, otherUserId),
+            eq(schema.userBlocks.blockedUserId, userId),
+          ),
+        ),
+      )
+      .limit(1);
+    return Boolean(block);
   }
 
   async markViewed(storyId: string, viewerId: string) {
@@ -151,12 +235,29 @@ export class StoriesRepository {
 
   // ── Story Replies ──────────────────────────────────────────────────────────
 
-  async createStoryReply(storyId: string, userId: string, text: string) {
-    const [reply] = await this.db
-      .insert(schema.storyReplies)
-      .values({ storyId, userId, text })
-      .returning();
-    return reply;
+  async createStoryReply(
+    storyId: string,
+    userId: string,
+    text: string,
+    moderationStatus: 'pending' | 'approved' = 'pending',
+    moderationReason = 'manual_review_required',
+  ) {
+    return this.db.transaction(async (tx) => {
+      const [reply] = await tx
+        .insert(schema.storyReplies)
+        .values({ storyId, userId, text, moderationStatus })
+        .returning();
+      if (moderationStatus === 'pending') {
+        await tx.insert(schema.moderationRecords).values({
+          targetType: 'story_reply',
+          targetId: reply.id,
+          submitterId: userId,
+          status: 'pending',
+          reason: moderationReason,
+        });
+      }
+      return reply;
+    });
   }
 
   async getStoryReplies(storyId: string) {
@@ -172,7 +273,13 @@ export class StoriesRepository {
       })
       .from(schema.storyReplies)
       .leftJoin(schema.users, eq(schema.storyReplies.userId, schema.users.id))
-      .where(eq(schema.storyReplies.storyId, storyId))
+      .where(
+        and(
+          eq(schema.storyReplies.storyId, storyId),
+          eq(schema.storyReplies.moderationStatus, 'approved'),
+          eq(schema.users.accountStatus, 'active'),
+        ),
+      )
       .orderBy(desc(schema.storyReplies.createdAt));
   }
 }

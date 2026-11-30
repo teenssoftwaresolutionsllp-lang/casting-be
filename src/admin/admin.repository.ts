@@ -86,6 +86,9 @@ export class AdminRepository {
         gender: schema.users.gender,
         occupation: schema.users.occupation,
         emailVerified: schema.users.emailVerified,
+        accountStatus: schema.users.accountStatus,
+        suspendedUntil: schema.users.suspendedUntil,
+        profileModerationStatus: schema.users.profileModerationStatus,
         createdAt: schema.users.createdAt,
       })
       .from(schema.users)

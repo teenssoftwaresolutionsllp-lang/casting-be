@@ -1,4 +1,10 @@
-import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
+import {
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { UserRepository } from '../users/user.repository';
@@ -6,6 +12,7 @@ import { USER_ROLES } from '../users/user-roles';
 import { normalizePhone, maskPhone } from './phone.util';
 import { Msg91Service } from './msg91.service';
 import { OtpGuardService } from './otp-guard.service';
+import { screenUgcText } from '../moderation/content-screening';
 import type { Response } from 'express';
 
 @Injectable()
@@ -82,7 +89,28 @@ export class OtpAuthService {
           phone: user.phone || phone,
           phoneVerifiedAt: new Date(),
         });
-    return this.issueTokens(verifiedUser || user);
+    const account = verifiedUser || user;
+    if (account.accountStatus === 'banned') {
+      throw new ForbiddenException('This account has been banned.');
+    }
+    if (
+      account.accountStatus === 'suspended' &&
+      (!account.suspendedUntil || account.suspendedUntil > new Date())
+    ) {
+      throw new ForbiddenException('This account is temporarily suspended.');
+    }
+    if (
+      account.accountStatus === 'suspended' &&
+      account.suspendedUntil &&
+      account.suspendedUntil <= new Date()
+    ) {
+      await this.userRepository.update(account.id, {
+        accountStatus: 'active',
+        suspendedUntil: null,
+        statusReason: null,
+      });
+    }
+    return this.issueTokens(account);
   }
 
   async signup(
@@ -92,6 +120,8 @@ export class OtpAuthService {
       email?: unknown;
       full_name?: unknown;
       role?: unknown;
+      terms_accepted?: unknown;
+      terms_version?: unknown;
     } | null,
   ) {
     const phone = await this.readSignupToken(body?.signup_token);
@@ -112,6 +142,26 @@ export class OtpAuthService {
       typeof requestBody.role === 'string' && requestBody.role.trim()
         ? requestBody.role.trim()
         : 'artist';
+    const termsVersion =
+      typeof requestBody.terms_version === 'string' &&
+      requestBody.terms_version.trim()
+        ? requestBody.terms_version.trim()
+        : this.currentTermsVersion();
+
+    if (requestBody.terms_accepted !== true) {
+      this.throwOtpError(
+        HttpStatus.BAD_REQUEST,
+        'TERMS_ACCEPTANCE_REQUIRED',
+        'You must accept the Terms of Use to create an account.',
+      );
+    }
+    if (termsVersion !== this.currentTermsVersion()) {
+      this.throwOtpError(
+        HttpStatus.BAD_REQUEST,
+        'TERMS_VERSION_OUTDATED',
+        'Review and accept the current Terms of Use.',
+      );
+    }
 
     if (!/^[a-zA-Z0-9_.]{3,30}$/.test(username)) {
       this.throwOtpError(HttpStatus.BAD_REQUEST, 'INVALID_USERNAME');
@@ -133,7 +183,8 @@ export class OtpAuthService {
 
     try {
       const trkCode = await this.userRepository.generateTrkCode();
-      const user = await this.userRepository.create({
+      const screening = screenUgcText(username, fullName);
+      const user = await this.userRepository.createWithTerms({
         username,
         email,
         password: null,
@@ -142,7 +193,8 @@ export class OtpAuthService {
         phone,
         phoneVerifiedAt: new Date(),
         trkCode,
-      });
+        profileModerationStatus: 'pending',
+      }, termsVersion, ...(screening.flagged ? [screening.reason] : []));
       return this.issueTokens(user);
     } catch (error) {
       if (
@@ -361,6 +413,10 @@ export class OtpAuthService {
       }
     }
     return phones;
+  }
+
+  private currentTermsVersion(): string {
+    return this.config.get<string>('TERMS_VERSION')?.trim() || '1.0';
   }
 
   private throwOtpError(

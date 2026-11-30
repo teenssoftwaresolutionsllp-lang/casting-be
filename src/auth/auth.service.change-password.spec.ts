@@ -23,6 +23,7 @@ describe('AuthService - Change Password', () => {
       userRepository as any,
       {} as any,
       {} as any,
+      { sendTextEmail: jest.fn() } as any,
     );
   });
 

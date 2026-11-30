@@ -3,6 +3,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
+import { EmailService } from '../notifications/email.service';
 jest.mock('./firebase.service', () => ({ FirebaseService: class {} }));
 import { AuthService } from './auth.service';
 
@@ -41,6 +42,7 @@ describe('AuthService - Password Reset', () => {
       mockUserRepo,
       { signAsync: jest.fn() } as any,
       {} as any,
+      new EmailService({ get: (name: string) => process.env[name] } as any),
     );
     fetchMock = jest.fn().mockResolvedValue({ ok: true, status: 200 });
     global.fetch = fetchMock as any;

@@ -151,14 +151,27 @@ export class S3Service implements OnModuleInit {
    */
   async resolveUrl(value: string | null | undefined): Promise<string | null> {
     if (!value) return null;
-    // Re-sign old S3 URLs so persisted presigned URLs do not expire permanently.
-    if (value.startsWith('http://') || value.startsWith('https://')) {
-      const key = this.getS3KeyFromUrl(value);
-      if (key) return this.getUrl(key);
-      return value;
+    try {
+      // Re-sign old S3 URLs so persisted presigned URLs do not expire permanently.
+      if (value.startsWith('http://') || value.startsWith('https://')) {
+        const key = this.getS3KeyFromUrl(value);
+        if (key) return await this.getUrl(key);
+        return value;
+      }
+      // It's an S3 key – build a URL
+      return await this.getUrl(value);
+    } catch (error) {
+      this.logger.warn(
+        `Unable to resolve S3 media URL: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      // Legacy HTTP URLs remain usable even if signing credentials are unavailable.
+      if (value.startsWith('http://') || value.startsWith('https://')) {
+        return value;
+      }
+      return null;
     }
-    // It's an S3 key – build a URL
-    return this.getUrl(value);
   }
 
   private getS3KeyFromUrl(value: string): string | null {

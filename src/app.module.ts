@@ -18,6 +18,7 @@ import { AdminModule } from './admin/admin.module';
 import { FaceModule } from './face/face.module';
 import { StatsModule } from './stats/stats.module';
 import { HelpModule } from './help/help.module';
+import { ModerationModule } from './moderation/moderation.module';
 
 @Module({
   imports: [
@@ -53,6 +54,7 @@ import { HelpModule } from './help/help.module';
     FaceModule,
     StatsModule,
     HelpModule,
+    ModerationModule,
   ],
 })
 export class AppModule {}

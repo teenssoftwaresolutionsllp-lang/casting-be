@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { UserService } from './user.service';
 
 describe('UserService', () => {
@@ -13,6 +14,7 @@ describe('UserService', () => {
           stageName: 'Alice',
         },
       ]),
+      getBlockedUserIds: jest.fn().mockResolvedValue([]),
       getFollowersCountByUserIds: jest.fn().mockResolvedValue({ 'user-1': 1200 }),
       getFollowStatusMap: jest.fn().mockResolvedValue({ 'user-1': true }),
       getVideosCountByUserIds: jest.fn().mockResolvedValue({ 'user-1': 7 }),
@@ -21,7 +23,10 @@ describe('UserService', () => {
     const notificationService = {
       createNotification: jest.fn(),
     } as any;
-    const service = new UserService(repository, notificationService);
+    const service = new UserService(
+      repository,
+      notificationService,
+    );
 
     const result = await service.exploreCreators('current-user', 'Actor');
 
@@ -41,6 +46,8 @@ describe('UserService', () => {
     const repository = {
       findById: jest.fn().mockResolvedValue({
         id: 'target-user',
+        accountStatus: 'active',
+        profileModerationStatus: 'approved',
         fullName: 'Alice Jones',
         email: 'alice@example.com',
         mobile: '1234567890',
@@ -55,6 +62,7 @@ describe('UserService', () => {
       getFollowingCount: jest.fn().mockResolvedValue(4),
       getVideosCount: jest.fn().mockResolvedValue(2),
       isFollowing: jest.fn(),
+      isBlockedEitherWay: jest.fn().mockResolvedValue(false),
     } as any;
     const service = new UserService(
       repository,
@@ -84,15 +92,78 @@ describe('UserService', () => {
       exploreTalent: jest.fn().mockResolvedValue([
         { id: 'user-1', fullName: 'Alice Jones', profilePhoto: null },
       ]),
+      getBlockedUserIds: jest.fn().mockResolvedValue([]),
       getFollowersCountByUserIds: jest.fn().mockResolvedValue({}),
       getFollowStatusMap: jest.fn(),
       getVideosCountByUserIds: jest.fn().mockResolvedValue({}),
     } as any;
-    const service = new UserService(repository, { createNotification: jest.fn() } as any);
+    const service = new UserService(
+      repository,
+      { createNotification: jest.fn() } as any,
+    );
 
     const result = await service.exploreCreators(undefined);
 
     expect(result[0].following).toBe(false);
     expect(repository.getFollowStatusMap).not.toHaveBeenCalled();
+  });
+
+  it('prevents a user from blocking themselves', async () => {
+    const repository = {
+      findById: jest.fn(),
+      blockUser: jest.fn(),
+    } as any;
+    const service = new UserService(
+      repository,
+      { createNotification: jest.fn() } as any,
+    );
+
+    await expect(service.blockUser('user-1', 'user-1')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(repository.blockUser).not.toHaveBeenCalled();
+  });
+
+  it('blocks an existing account through the repository', async () => {
+    const repository = {
+      findById: jest.fn().mockResolvedValue({ id: 'target-user' }),
+      blockUser: jest.fn().mockResolvedValue(undefined),
+    } as any;
+    const service = new UserService(
+      repository,
+      { createNotification: jest.fn() } as any,
+    );
+
+    await expect(
+      service.blockUser('current-user', 'target-user'),
+    ).resolves.toEqual({ blocked: true, userId: 'target-user' });
+    expect(repository.blockUser).toHaveBeenCalledWith(
+      'current-user',
+      'target-user',
+    );
+  });
+
+  it('queues profile for moderation when stageName is updated', async () => {
+    const repository = {
+      updateProfileWithReview: jest.fn().mockResolvedValue({
+        id: 'user-1',
+        stageName: 'New Stage Name',
+        profileModerationStatus: 'pending',
+      }),
+      update: jest.fn(),
+    } as any;
+    const service = new UserService(
+      repository,
+      { createNotification: jest.fn() } as any,
+    );
+
+    const updated = await service.updateProfile('user-1', {
+      stageName: 'New Stage Name',
+    });
+    expect(updated.profileModerationStatus).toBe('pending');
+    expect(repository.updateProfileWithReview).toHaveBeenCalledWith('user-1', {
+      stageName: 'New Stage Name',
+    });
+    expect(repository.update).not.toHaveBeenCalled();
   });
 });

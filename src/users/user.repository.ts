@@ -1,6 +1,15 @@
 import { Injectable, Inject } from '@nestjs/common';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { eq, and, gt, ilike, sql, inArray } from 'drizzle-orm';
+import {
+  eq,
+  and,
+  gt,
+  ilike,
+  sql,
+  inArray,
+  notInArray,
+  or,
+} from 'drizzle-orm';
 import { DRIZZLE_DB } from '../db/db.module';
 import * as schema from '../db/schema';
 
@@ -17,6 +26,59 @@ export class UserRepository {
       .values(user)
       .returning();
     return created;
+  }
+
+  async createWithTerms(
+    user: typeof schema.users.$inferInsert,
+    termsVersion: string,
+    moderationReason = 'manual_review_required',
+  ) {
+    return this.db.transaction(async (tx) => {
+      const [created] = await tx.insert(schema.users).values(user).returning();
+      await tx.insert(schema.termsAcceptances).values({
+        userId: created.id,
+        accepted: true,
+        termsVersion,
+      });
+      await tx.insert(schema.moderationRecords).values({
+        targetType: 'profile',
+        targetId: created.id,
+        submitterId: created.id,
+        status: 'pending',
+        reason: moderationReason,
+      });
+      return created;
+    });
+  }
+
+  async recordTermsAcceptance(userId: string, termsVersion: string) {
+    const [acceptance] = await this.db
+      .insert(schema.termsAcceptances)
+      .values({ userId, accepted: true, termsVersion })
+      .onConflictDoUpdate({
+        target: [
+          schema.termsAcceptances.userId,
+          schema.termsAcceptances.termsVersion,
+        ],
+        set: { accepted: true, acceptedAt: new Date() },
+      })
+      .returning();
+    return acceptance;
+  }
+
+  async getTermsAcceptance(userId: string, termsVersion: string) {
+    const [acceptance] = await this.db
+      .select()
+      .from(schema.termsAcceptances)
+      .where(
+        and(
+          eq(schema.termsAcceptances.userId, userId),
+          eq(schema.termsAcceptances.termsVersion, termsVersion),
+          eq(schema.termsAcceptances.accepted, true),
+        ),
+      )
+      .limit(1);
+    return acceptance || null;
   }
 
   async findById(id: string) {
@@ -187,6 +249,45 @@ export class UserRepository {
     return updated;
   }
 
+  async updateProfileWithReview(
+    id: string,
+    updateData: Partial<typeof schema.users.$inferInsert>,
+    moderationReason = 'manual_review_required',
+  ) {
+    return this.db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(schema.users)
+        .set({ ...updateData, profileModerationStatus: 'pending', updatedAt: new Date() })
+        .where(eq(schema.users.id, id))
+        .returning();
+      if (!updated) return undefined;
+      await tx
+        .insert(schema.moderationRecords)
+        .values({
+          targetType: 'profile',
+          targetId: id,
+          submitterId: id,
+          status: 'pending',
+          reason: moderationReason,
+        })
+        .onConflictDoUpdate({
+          target: [
+            schema.moderationRecords.targetType,
+            schema.moderationRecords.targetId,
+          ],
+          set: {
+            submitterId: id,
+            status: 'pending',
+            reason: moderationReason,
+            reviewedByAdminId: null,
+            reviewedAt: null,
+            updatedAt: new Date(),
+          },
+        });
+      return updated;
+    });
+  }
+
   async setPasswordResetToken(
     userId: string,
     tokenHash: string,
@@ -235,30 +336,121 @@ export class UserRepository {
     return Boolean(updated);
   }
 
-  async exploreTalent(queryName?: string, category?: string) {
-    let whereClause;
+  async exploreTalent(
+    queryName?: string,
+    category?: string,
+    blockedIds: string[] = [],
+  ) {
+    const conditions = [
+      eq(schema.users.role, 'artist'),
+      eq(schema.users.accountStatus, 'active'),
+      eq(schema.users.profileModerationStatus, 'approved'),
+    ];
 
-    // Always filter for role = 'artist' for exploring talent
-    const baseCondition = eq(schema.users.role, 'artist');
-
-    if (queryName && category && category !== 'All') {
-      whereClause = and(
-        baseCondition,
-        ilike(schema.users.fullName, `%${queryName}%`),
-        eq(schema.users.category, category),
-      );
-    } else if (queryName) {
-      whereClause = and(
-        baseCondition,
-        ilike(schema.users.fullName, `%${queryName}%`),
-      );
-    } else if (category && category !== 'All') {
-      whereClause = and(baseCondition, eq(schema.users.category, category));
-    } else {
-      whereClause = baseCondition;
+    if (queryName) conditions.push(ilike(schema.users.fullName, `%${queryName}%`));
+    if (category && category !== 'All') {
+      conditions.push(eq(schema.users.category, category));
+    }
+    if (blockedIds.length) {
+      conditions.push(notInArray(schema.users.id, blockedIds));
     }
 
-    return this.db.select().from(schema.users).where(whereClause);
+    return this.db
+      .select()
+      .from(schema.users)
+      .where(and(...conditions));
+  }
+
+  async getBlockedUserIds(userId: string): Promise<string[]> {
+    const rows = await this.db
+      .select({
+        blockerId: schema.userBlocks.blockerId,
+        blockedUserId: schema.userBlocks.blockedUserId,
+      })
+      .from(schema.userBlocks)
+      .where(
+        or(
+          eq(schema.userBlocks.blockerId, userId),
+          eq(schema.userBlocks.blockedUserId, userId),
+        ),
+      );
+    return rows.map((row) =>
+      row.blockerId === userId ? row.blockedUserId : row.blockerId,
+    );
+  }
+
+  async isBlockedEitherWay(userId: string, otherUserId: string) {
+    const [block] = await this.db
+      .select({ blockerId: schema.userBlocks.blockerId })
+      .from(schema.userBlocks)
+      .where(
+        or(
+          and(
+            eq(schema.userBlocks.blockerId, userId),
+            eq(schema.userBlocks.blockedUserId, otherUserId),
+          ),
+          and(
+            eq(schema.userBlocks.blockerId, otherUserId),
+            eq(schema.userBlocks.blockedUserId, userId),
+          ),
+        ),
+      )
+      .limit(1);
+    return Boolean(block);
+  }
+
+  async blockUser(blockerId: string, blockedUserId: string) {
+    await this.db.transaction(async (tx) => {
+      await tx
+        .insert(schema.userBlocks)
+        .values({ blockerId, blockedUserId })
+        .onConflictDoNothing();
+      await tx
+        .delete(schema.follows)
+        .where(
+          or(
+            and(
+              eq(schema.follows.followerId, blockerId),
+              eq(schema.follows.followingId, blockedUserId),
+            ),
+            and(
+              eq(schema.follows.followerId, blockedUserId),
+              eq(schema.follows.followingId, blockerId),
+            ),
+          ),
+        );
+    });
+  }
+
+  async unblockUser(blockerId: string, blockedUserId: string) {
+    const [removed] = await this.db
+      .delete(schema.userBlocks)
+      .where(
+        and(
+          eq(schema.userBlocks.blockerId, blockerId),
+          eq(schema.userBlocks.blockedUserId, blockedUserId),
+        ),
+      )
+      .returning({ blockerId: schema.userBlocks.blockerId });
+    return Boolean(removed);
+  }
+
+  async listBlockedUsers(userId: string) {
+    return this.db
+      .select({
+        id: schema.users.id,
+        username: schema.users.username,
+        fullName: schema.users.fullName,
+        profilePhoto: schema.users.profilePhoto,
+        blockedAt: schema.userBlocks.createdAt,
+      })
+      .from(schema.userBlocks)
+      .innerJoin(
+        schema.users,
+        eq(schema.userBlocks.blockedUserId, schema.users.id),
+      )
+      .where(eq(schema.userBlocks.blockerId, userId))
+      .orderBy(sql`${schema.userBlocks.createdAt} DESC`);
   }
 
   // Follow relationships

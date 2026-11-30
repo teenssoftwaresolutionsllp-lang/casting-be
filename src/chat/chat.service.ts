@@ -1,12 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { ChatRepository } from './chat.repository';
-import { NotificationService } from '../notifications/notification.service';
+import { screenUgcText } from '../moderation/content-screening';
 
 @Injectable()
 export class ChatService {
   constructor(
     private readonly chatRepository: ChatRepository,
-    private readonly notificationService: NotificationService,
   ) {}
 
   async findOrCreateChat(currentUserId: string, targetUserId: string) {
@@ -30,26 +29,13 @@ export class ChatService {
   }
 
   async sendMessage(chatId: string, senderId: string, text: string) {
-    const msg = await this.chatRepository.sendMessage(chatId, senderId, text);
-
-    // Notify the other participant(s) of the chat
-    const recipientIds = await this.chatRepository.getOtherParticipants(chatId, senderId);
-    for (const recipientId of recipientIds) {
-      this.notificationService
-        .createNotification(
-          recipientId,
-          'New message',
-          'You have received a new message.',
-          {
-            actorId: senderId,
-            type: 'NEW_MESSAGE',
-            entityType: 'CHAT',
-            entityId: chatId,
-          },
-        )
-        .catch(() => undefined);
-    }
-
+    const screening = screenUgcText(text);
+    const msg = await this.chatRepository.sendMessage(
+      chatId,
+      senderId,
+      text,
+      ...(screening.flagged ? [screening.reason] : []),
+    );
     return msg;
   }
 }

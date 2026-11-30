@@ -25,7 +25,7 @@ describe('OtpAuthService', () => {
       findByUsername: jest.fn(),
       findByEmail: jest.fn(),
       generateTrkCode: jest.fn().mockResolvedValue('TRK260001'),
-      create: jest.fn().mockImplementation(async (values) => ({
+      createWithTerms: jest.fn().mockImplementation(async (values) => ({
         id: 'new-user-id',
         ...values,
       })),
@@ -191,9 +191,10 @@ describe('OtpAuthService', () => {
       username: 'new_user',
       email: 'NEW@example.com',
       full_name: 'New User',
+      terms_accepted: true,
     });
 
-    expect(users.create).toHaveBeenCalledWith(
+    expect(users.createWithTerms).toHaveBeenCalledWith(
       expect.objectContaining({
         username: 'new_user',
         email: 'new@example.com',
@@ -203,12 +204,24 @@ describe('OtpAuthService', () => {
         password: null,
         phoneVerifiedAt: expect.any(Date),
       }),
+      '1.0',
     );
     expect(result).toMatchObject({
       token: 'access-token',
       access_token: 'access-token',
       refresh_token: 'refresh-token',
     });
+  });
+
+  it('rejects OTP signup unless the current terms were accepted', async () => {
+    await expectHttpError(
+      service.signup({
+        signup_token: 'signup-token',
+        username: 'new_user',
+      }),
+      400,
+    );
+    expect(users.createWithTerms).not.toHaveBeenCalled();
   });
 
   it('rejects a duplicate phone when linking to another user', async () => {

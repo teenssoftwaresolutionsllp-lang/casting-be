@@ -1,0 +1,2 @@
+ALTER TABLE "content_reports" DROP CONSTRAINT "content_reports_target_type_check";--> statement-breakpoint
+ALTER TABLE "content_reports" ADD CONSTRAINT "content_reports_target_type_check" CHECK ("content_reports"."target_type" in ('video', 'comment', 'story', 'story_reply', 'profile', 'message'));

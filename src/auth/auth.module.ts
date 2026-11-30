@@ -8,9 +8,10 @@ import { OtpAuthService } from './otp-auth.service';
 import { Msg91Service } from './msg91.service';
 import { OtpGuardService } from './otp-guard.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
+import { NotificationModule } from '../notifications/notification.module';
 
 @Module({
-  imports: [UserModule],
+  imports: [UserModule, NotificationModule],
   controllers: [AuthController, OtpAuthController],
   providers: [
     AuthService,

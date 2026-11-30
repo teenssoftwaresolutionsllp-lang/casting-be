@@ -96,8 +96,11 @@ export class VideoController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Increment video view counter' })
   @ApiResponse({ status: 200, description: 'Views incremented.' })
-  async incrementView(@Param('id') id: string) {
-    return this.videoService.incrementViews(id);
+  async incrementView(
+    @CurrentUser() user: { sub: string } | undefined,
+    @Param('id') id: string,
+  ) {
+    return this.videoService.incrementViews(id, user?.sub);
   }
 
   @Get(':id/comments')

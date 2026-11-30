@@ -20,6 +20,7 @@ import { GoogleLoginDto } from './dto/google-login.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { AcceptTermsDto } from './dto/accept-terms.dto';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { CurrentUser } from './current-user.decorator';
 
@@ -75,6 +76,35 @@ export class AuthController {
   })
   async googleLogin(@Body() dto: GoogleLoginDto) {
     return this.authService.googleLogin(dto);
+  }
+
+  @Get('terms')
+  @ApiOperation({ summary: 'Get the current Terms of Use version and URL' })
+  getTerms() {
+    return this.authService.getTermsInfo();
+  }
+
+  @Get('terms/status')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Check current-user acceptance of the active terms' })
+  getTermsStatus(@CurrentUser() user: { sub: string }) {
+    return this.authService.getTermsStatus(user.sub);
+  }
+
+  @Post('terms/accept')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Record acceptance of the current Terms of Use' })
+  acceptTerms(
+    @CurrentUser() user: { sub: string },
+    @Body() dto: AcceptTermsDto,
+  ) {
+    return this.authService.acceptCurrentTerms(
+      user.sub,
+      dto.termsAccepted,
+      dto.termsVersion,
+    );
   }
 
   @Post('forgot-password')

@@ -5,6 +5,9 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsBoolean,
+  Equals,
+  MaxLength,
 } from 'class-validator';
 
 export class OtpPhoneDto {
@@ -58,4 +61,15 @@ export class OtpSignupDto {
   @IsOptional()
   @IsIn(['artist', 'audience'])
   role?: string;
+
+  @ApiProperty({ example: true, description: 'Must be true to create the account.' })
+  @IsBoolean()
+  @Equals(true)
+  terms_accepted: boolean;
+
+  @ApiProperty({ example: '1.0', required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  terms_version?: string;
 }

@@ -1,5 +1,12 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, IsString } from 'class-validator';
+import {
+  Equals,
+  IsBoolean,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+} from 'class-validator';
 
 export class GoogleLoginDto {
   @ApiProperty({
@@ -9,4 +16,21 @@ export class GoogleLoginDto {
   @IsNotEmpty()
   @IsString()
   idToken: string;
+
+  @ApiProperty({
+    required: false,
+    example: true,
+    description:
+      'Required and true only when this Google identity creates a new account.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  @Equals(true)
+  termsAccepted?: boolean;
+
+  @ApiProperty({ required: false, example: '1.0' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  termsVersion?: string;
 }

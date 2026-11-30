@@ -1,6 +1,6 @@
 import { Injectable, Inject } from '@nestjs/common';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { eq, and, desc, sql, inArray, ne } from 'drizzle-orm';
+import { eq, and, desc, sql, inArray, ne, notInArray, or } from 'drizzle-orm';
 import { DRIZZLE_DB } from '../db/db.module';
 import * as schema from '../db/schema';
 
@@ -11,9 +11,23 @@ export class VideoRepository {
     private readonly db: NodePgDatabase<typeof schema>,
   ) {}
 
-  async create(video: typeof schema.videos.$inferInsert) {
-    const [created] = await this.db.insert(schema.videos).values(video).returning();
-    return created;
+  async create(
+    video: typeof schema.videos.$inferInsert,
+    moderationReason = 'manual_review_required',
+  ) {
+    return this.db.transaction(async (tx) => {
+      const [created] = await tx.insert(schema.videos).values(video).returning();
+      if (video.moderationStatus === 'pending') {
+        await tx.insert(schema.moderationRecords).values({
+          targetType: 'video',
+          targetId: created.id,
+          submitterId: created.creatorId,
+          status: 'pending',
+          reason: moderationReason,
+        });
+      }
+      return created;
+    });
   }
 
   async findById(id: string) {
@@ -28,10 +42,13 @@ export class VideoRepository {
         thumb: schema.videos.thumb,
         viewsCount: schema.videos.viewsCount,
         likesCount: schema.videos.likesCount,
+        moderationStatus: schema.videos.moderationStatus,
         createdAt: schema.videos.createdAt,
         creatorName: schema.users.fullName,
         creatorPic: schema.users.profilePhoto,
         creatorCategory: schema.users.category,
+        creatorAccountStatus: schema.users.accountStatus,
+        creatorProfileModerationStatus: schema.users.profileModerationStatus,
       })
       .from(schema.videos)
       .leftJoin(schema.users, eq(schema.videos.creatorId, schema.users.id))
@@ -80,6 +97,7 @@ export class VideoRepository {
     category?: string,
     pagination?: { limit: number; offset: number },
     excludePhotos = false,
+    blockedUserIds: string[] = [],
   ) {
     const query = this.db
       .select({
@@ -108,18 +126,19 @@ export class VideoRepository {
         ),
       );
 
-    if (excludePhotos && category && category !== 'All') {
-      query.where(
-        and(
-          eq(schema.videos.category, category),
-          ne(schema.videos.category, 'Photos'),
-        ),
-      );
-    } else if (excludePhotos) {
-      query.where(ne(schema.videos.category, 'Photos'));
-    } else if (category && category !== 'All') {
-      query.where(eq(schema.videos.category, category));
+    const conditions = [
+      eq(schema.videos.moderationStatus, 'approved'),
+      eq(schema.users.accountStatus, 'active'),
+      eq(schema.users.profileModerationStatus, 'approved'),
+    ];
+    if (excludePhotos) conditions.push(ne(schema.videos.category, 'Photos'));
+    if (category && category !== 'All') {
+      conditions.push(eq(schema.videos.category, category));
     }
+    if (blockedUserIds.length) {
+      conditions.push(notInArray(schema.videos.creatorId, blockedUserIds));
+    }
+    query.where(and(...conditions));
 
     const orderedQuery = query.orderBy(desc(schema.videos.createdAt));
     if (pagination) {
@@ -230,7 +249,11 @@ export class VideoRepository {
       .orderBy(desc(schema.comments.createdAt));
   }
 
-  async getCommentsWithUserLike(videoId: string, userId?: string) {
+  async getCommentsWithUserLike(
+    videoId: string,
+    userId?: string,
+    blockedUserIds: string[] = [],
+  ) {
     return this.db
       .select({
         id: schema.comments.id,
@@ -252,25 +275,98 @@ export class VideoRepository {
           userId ? eq(schema.commentLikes.userId, userId) : sql`false`,
         ),
       )
-      .where(eq(schema.comments.videoId, videoId))
+      .where(
+        and(
+          eq(schema.comments.videoId, videoId),
+          eq(schema.comments.moderationStatus, 'approved'),
+          eq(schema.users.accountStatus, 'active'),
+          ...(blockedUserIds.length
+            ? [notInArray(schema.comments.userId, blockedUserIds)]
+            : []),
+        ),
+      )
       .orderBy(desc(schema.comments.createdAt));
   }
 
-  async createComment(comment: typeof schema.comments.$inferInsert) {
-    const [created] = await this.db
-      .insert(schema.comments)
-      .values(comment)
-      .returning();
-    return created;
+  async createComment(
+    comment: typeof schema.comments.$inferInsert,
+    moderationReason = 'manual_review_required',
+  ) {
+    return this.db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(schema.comments)
+        .values(comment)
+        .returning();
+      if (comment.moderationStatus === 'pending') {
+        await tx.insert(schema.moderationRecords).values({
+          targetType: 'comment',
+          targetId: created.id,
+          submitterId: created.userId,
+          status: 'pending',
+          reason: moderationReason,
+        });
+      }
+      return created;
+    });
   }
 
   async getCommentById(commentId: string) {
     const results = await this.db
-      .select()
+      .select({
+        id: schema.comments.id,
+        videoId: schema.comments.videoId,
+        userId: schema.comments.userId,
+        text: schema.comments.text,
+        moderationStatus: schema.comments.moderationStatus,
+        likesCount: schema.comments.likesCount,
+        createdAt: schema.comments.createdAt,
+        authorAccountStatus: schema.users.accountStatus,
+        videoModerationStatus: schema.videos.moderationStatus,
+      })
       .from(schema.comments)
+      .leftJoin(schema.users, eq(schema.comments.userId, schema.users.id))
+      .leftJoin(schema.videos, eq(schema.comments.videoId, schema.videos.id))
       .where(eq(schema.comments.id, commentId))
       .limit(1);
     return results[0] || null;
+  }
+
+  async getBlockedUserIds(userId: string): Promise<string[]> {
+    const rows = await this.db
+      .select({
+        blockerId: schema.userBlocks.blockerId,
+        blockedUserId: schema.userBlocks.blockedUserId,
+      })
+      .from(schema.userBlocks)
+      .where(
+        or(
+          eq(schema.userBlocks.blockerId, userId),
+          eq(schema.userBlocks.blockedUserId, userId),
+        ),
+      );
+    return rows.map((row) =>
+      row.blockerId === userId ? row.blockedUserId : row.blockerId,
+    );
+  }
+
+  async isBlockedEitherWay(userId: string, otherUserId: string) {
+    const [block] = await this.db
+      .select({ blockerId: schema.userBlocks.blockerId })
+      .from(schema.userBlocks)
+      .where(
+        or(
+          and(
+            eq(schema.userBlocks.blockerId, userId),
+            eq(schema.userBlocks.blockedUserId, otherUserId),
+          ),
+          and(
+            eq(schema.userBlocks.blockerId, otherUserId),
+            eq(schema.userBlocks.blockedUserId, userId),
+          ),
+        ),
+      )
+      .limit(1);
+    return Boolean(block);
   }
 
   async hasLikedComment(commentId: string, userId: string): Promise<boolean> {

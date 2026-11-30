@@ -139,6 +139,133 @@ Use it to:
 - view request/response payloads
 - authorize with JWTs for protected routes
 
+### User-generated content safeguards
+
+The backend holds new posts, comments, stories, story replies, messages, and
+new/edited profile text in a **manual administrator review queue**. They are
+not visible to other users until approved. This is a human review workflow, not
+automated image, video, or text classification; configure administrators to
+review the queue regularly. The backend does not guarantee action within 24
+hours. No external moderation provider is configured.
+
+#### Terms of Use
+
+`GET /auth/terms` is public and returns the required flag, active version, and
+optional `termsUrl`. The current version defaults to `1.0` and can be changed
+with `TERMS_VERSION`; configure `TERMS_URL` to publish the legal text.
+Registration requires `termsAccepted: true` and stores the acceptance
+timestamp/version. A supplied `termsVersion` must match the current version.
+Existing-user login is unchanged. For first-time OTP signup, send
+`terms_accepted: true` and `terms_version`; Google signup requires
+`termsAccepted: true` only when the verified email is not already registered.
+
+```http
+GET /auth/terms
+```
+
+```json
+{ "required": true, "version": "1.0", "termsUrl": "https://example.com/terms" }
+```
+
+Authenticated users can check acceptance with `GET /auth/terms/status` and
+record acceptance with `POST /auth/terms/accept`:
+
+```http
+POST /auth/terms/accept
+Authorization: Bearer <user-jwt>
+Content-Type: application/json
+
+{ "termsAccepted": true, "termsVersion": "1.0" }
+```
+
+#### User reports
+
+All `/reports` endpoints require a user JWT. Submit reports with
+`POST /reports`; reasons are `harassment_bullying`, `hate_speech`,
+`sexual_content`, `violence`, `spam`, `impersonation`, or `other`. Target types
+are `video`, `comment`, `story`, `story_reply`, `profile`, and `message`.
+Descriptions are optional (up to 1000 characters). Self-reports, nonexistent
+targets, duplicate open reports, and reports over the 10-per-24-hour limit are
+rejected. Only a chat participant can report a message.
+
+```http
+POST /reports
+Authorization: Bearer <user-jwt>
+Content-Type: application/json
+
+{
+  "targetType": "video",
+  "targetId": "c0a80101-0000-4000-8000-000000000003",
+  "reason": "spam",
+  "description": "Repeated unsolicited promotion"
+}
+```
+
+The response contains the report ID, reporter/target identifiers, reason,
+status (`submitted` initially), timestamps, and `adminNotificationSent`.
+`GET /reports/:id` returns status only for the authenticated reporter.
+
+#### Blocking
+
+All blocking endpoints require a user JWT. A block applies in both directions
+for visibility and interaction: it hides accounts/content and blocks follows,
+comments, story replies, and chat/message access. Creating a block also removes
+follows in both directions.
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `POST` | `/users/:id/block` | Block an account |
+| `DELETE` | `/users/:id/block` | Unblock an account |
+| `GET` | `/users/blocked` | List accounts blocked by the current user |
+
+Block response:
+
+```json
+{ "blocked": true, "userId": "c0a80101-0000-4000-8000-000000000003" }
+```
+
+Unblock returns `{ "blocked": false, "userId": "<UUID>", "changed": true }`.
+
+#### Administrator moderation
+
+Every `/admin` route below requires a separate active administrator JWT issued
+by `POST /admin/login` with an active `admin` or `super_admin` role; a normal
+user JWT is not accepted. The endpoints support list/filter/detail report
+review, dismissing reports, reviewing pending content, warnings, suspensions,
+bans/restoration, and querying the moderation audit log.
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `GET` | `/admin/reports?status=submitted&startDate=<ISO>&endDate=<ISO>&page=1&limit=20` | Filter reports |
+| `GET` | `/admin/reports/:id` | View report, reported content, reporter, and content owner |
+| `PATCH` | `/admin/reports/:id/status` | Mark `reviewing` or `dismissed` |
+| `GET` | `/admin/moderation/queue?limit=20&offset=0` | List unpublished content awaiting review |
+| `PATCH` | `/admin/moderation/content/:targetType/:targetId` | Approve or remove/restore content |
+| `POST` | `/admin/users/:id/moderation` | Warn, suspend, ban, or restore an account |
+| `GET` | `/admin/moderation/actions?targetType=video&targetId=<UUID>` | Query the moderation audit log |
+
+For example, content review accepts
+`{ "action": "remove", "reason": "Violates community guidelines", "reportId": "<UUID>" }`;
+use `"approve"` to publish/restore content. User moderation accepts
+`{ "action": "suspend", "reason": "Repeated violations", "durationDays": 7 }`.
+Suspensions must be 1–365 days. Every action is attributed to the authenticated
+admin and recorded in the audit log. Dismissing a report does not remove its
+content. A removed item can be restored by approving it. Content review returns
+`{ "targetType": "video", "targetId": "<UUID>", "moderationStatus": "removed" }`.
+
+#### Deployment
+
+Set `TERMS_VERSION` and `TERMS_URL` to the version and URL of the published
+legal text; the terms themselves must be written, hosted, and maintained by
+the product/legal team. Report notification emails use the existing
+`RESEND_API_KEY` and `RESEND_FROM_EMAIL`; active administrator addresses must
+be configured in the existing admin user records. If notification delivery
+fails, the report is still stored and `adminNotificationSent` is false; monitor
+backend logs and configure a manual queue-review process. Apply database
+changes using `npm run migrate` before deploying the updated API, then verify
+report notifications and admin review against a staging database. No
+migrations are automatically applied at application startup.
+
 ### In-app Notifications & FCM Push
 
 The backend saves every notification to the database **and** sends an FCM push notification to the recipient's registered device. Notifications work in foreground, background, and terminated app states. The Flutter app handles display; the backend handles triggers and delivery.

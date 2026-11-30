@@ -12,10 +12,24 @@ import {
   IsInt,
   Min,
   Max,
+  IsBoolean,
+  Equals,
+  MaxLength,
 } from 'class-validator';
 import { USER_ROLES } from '../../users/user-roles';
 
 export class RegisterDto {
+  @ApiProperty({ example: true, description: 'Must be true to create an account.' })
+  @IsBoolean()
+  @Equals(true)
+  termsAccepted: boolean;
+
+  @ApiPropertyOptional({ example: '1.0' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  termsVersion?: string;
+
   @ApiProperty({ example: 'jane_doe', description: 'Unique username' })
   @IsString()
   @IsNotEmpty()

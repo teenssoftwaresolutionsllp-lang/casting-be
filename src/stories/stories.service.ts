@@ -2,6 +2,7 @@ import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/commo
 import { MediaService } from '../media/media.service.js';
 import { StoriesRepository } from './stories.repository.js';
 import { NotificationService } from '../notifications/notification.service.js';
+import { screenUgcText } from '../moderation/content-screening.js';
 
 const STORY_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
@@ -20,6 +21,7 @@ export class StoriesService {
       mediaUrl: key, // Store S3 key instead of full URL
       mediaType: file.mimetype.startsWith('video/') ? 'video' : 'image',
       expiresAt: new Date(Date.now() + STORY_LIFETIME_MS),
+      moderationStatus: 'pending',
     });
     return {
       ...created,
@@ -50,7 +52,17 @@ export class StoriesService {
 
   async markViewed(storyId: string, viewerId: string) {
     const story = await this.storiesRepository.findById(storyId);
-    if (!story || story.expiresAt <= new Date()) {
+    if (
+      !story ||
+      story.expiresAt <= new Date() ||
+      (story.moderationStatus !== undefined &&
+        story.moderationStatus !== 'approved') ||
+      (story.creatorAccountStatus !== undefined &&
+        story.creatorAccountStatus !== 'active') ||
+      (story.creatorProfileModerationStatus !== undefined &&
+        story.creatorProfileModerationStatus !== 'approved') ||
+      (await this.storiesRepository.isBlockedEitherWay(viewerId, story.creatorId))
+    ) {
       throw new NotFoundException('Active story not found.');
     }
     await this.storiesRepository.markViewed(storyId, viewerId);
@@ -75,7 +87,17 @@ export class StoriesService {
 
   async toggleLikeStory(storyId: string, userId: string) {
     const story = await this.storiesRepository.findById(storyId);
-    if (!story || story.expiresAt <= new Date()) {
+    if (
+      !story ||
+      story.expiresAt <= new Date() ||
+      (story.moderationStatus !== undefined &&
+        story.moderationStatus !== 'approved') ||
+      (story.creatorAccountStatus !== undefined &&
+        story.creatorAccountStatus !== 'active') ||
+      (story.creatorProfileModerationStatus !== undefined &&
+        story.creatorProfileModerationStatus !== 'approved') ||
+      (await this.storiesRepository.isBlockedEitherWay(userId, story.creatorId))
+    ) {
       throw new NotFoundException('Active story not found.');
     }
 
@@ -110,28 +132,28 @@ export class StoriesService {
 
   async replyToStory(storyId: string, userId: string, text: string) {
     const story = await this.storiesRepository.findById(storyId);
-    if (!story || story.expiresAt <= new Date()) {
+    if (
+      !story ||
+      story.expiresAt <= new Date() ||
+      (story.moderationStatus !== undefined &&
+        story.moderationStatus !== 'approved') ||
+      (story.creatorAccountStatus !== undefined &&
+        story.creatorAccountStatus !== 'active') ||
+      (story.creatorProfileModerationStatus !== undefined &&
+        story.creatorProfileModerationStatus !== 'approved') ||
+      (await this.storiesRepository.isBlockedEitherWay(userId, story.creatorId))
+    ) {
       throw new NotFoundException('Active story not found.');
     }
 
-    const reply = await this.storiesRepository.createStoryReply(storyId, userId, text);
-
-    if (story.creatorId !== userId) {
-      this.notificationService
-        .createNotification(
-          story.creatorId,
-          'Story reply 💬',
-          'Someone replied to your story.',
-          {
-            actorId: userId,
-            type: 'STORY_REPLIED',
-            entityType: 'STORY',
-            entityId: storyId,
-          },
-        )
-        .catch(() => undefined);
-    }
-
+    const screening = screenUgcText(text);
+    const reply = await this.storiesRepository.createStoryReply(
+      storyId,
+      userId,
+      text,
+      'pending',
+      ...(screening.flagged ? [screening.reason] : []),
+    );
     return reply;
   }
 }

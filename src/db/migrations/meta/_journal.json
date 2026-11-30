@@ -64,6 +64,27 @@
       "when": 1794382259937,
       "tag": "0008_add_phone_otp_support",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795844205501,
+      "tag": "0009_crazy_the_fury",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795844236360,
+      "tag": "0010_special_penance",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1795844733976,
+      "tag": "0011_empty_namora",
+      "breakpoints": true
     }
   ]
 }

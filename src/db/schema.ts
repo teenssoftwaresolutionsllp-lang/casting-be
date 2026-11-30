@@ -11,6 +11,7 @@ import {
   real,
   uniqueIndex,
   varchar,
+  check,
 } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
 import { sql } from 'drizzle-orm';
@@ -43,6 +44,12 @@ export const users = pgTable('users', {
   postalCode: text('postal_code'),
   profilePhoto: text('profile_photo'),
   role: text('role').notNull(), // 'artist' | 'audience'
+  accountStatus: text('account_status').default('active').notNull(),
+  suspendedUntil: timestampWithTimezone('suspended_until'),
+  statusReason: text('status_reason'),
+  profileModerationStatus: text('profile_moderation_status')
+    .default('approved')
+    .notNull(),
 
   // Professional Specs (Artist role)
   category: text('category'), // 'Actor' | 'Actress' | 'Model' | 'Dancer' etc.
@@ -86,7 +93,16 @@ export const users = pgTable('users', {
   fcmToken: text('fcm_token'), // Firebase Cloud Messaging device push token
   createdAt: timestampWithTimezone('created_at').defaultNow().notNull(),
   updatedAt: timestampWithTimezone('updated_at').defaultNow().notNull(),
-});
+}, (table) => [
+  check(
+    'users_account_status_check',
+    sql`${table.accountStatus} in ('active', 'suspended', 'banned')`,
+  ),
+  check(
+    'users_profile_moderation_status_check',
+    sql`${table.profileModerationStatus} in ('pending', 'approved', 'removed')`,
+  ),
+]);
 
 // ==========================================
 // FACE VERIFICATION
@@ -191,6 +207,7 @@ export const stories = pgTable(
     mediaUrl: text('media_url').notNull(),
     mediaType: text('media_type').notNull(),
     expiresAt: timestampWithTimezone('expires_at').notNull(),
+    moderationStatus: text('moderation_status').default('approved').notNull(),
     createdAt: timestampWithTimezone('created_at').defaultNow().notNull(),
   },
   (table) => [
@@ -198,6 +215,10 @@ export const stories = pgTable(
     index('stories_creator_created_at_idx').on(
       table.creatorId,
       table.createdAt,
+    ),
+    check(
+      'stories_moderation_status_check',
+      sql`${table.moderationStatus} in ('pending', 'approved', 'removed')`,
     ),
   ],
 );
@@ -250,11 +271,16 @@ export const storyReplies = pgTable(
       .references(() => users.id, { onDelete: 'cascade' })
       .notNull(),
     text: text('text').notNull(),
+    moderationStatus: text('moderation_status').default('approved').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [
     index('story_replies_story_id_idx').on(table.storyId),
     index('story_replies_user_id_idx').on(table.userId),
+    check(
+      'story_replies_moderation_status_check',
+      sql`${table.moderationStatus} in ('pending', 'approved', 'removed')`,
+    ),
   ],
 );
 
@@ -293,10 +319,16 @@ export const videos = pgTable('videos', {
   desc: text('desc').notNull(),
   url: text('url').notNull(), // S3 object key or legacy media URL
   thumb: text('thumb').notNull(), // S3 object key or legacy thumbnail URL
+  moderationStatus: text('moderation_status').default('approved').notNull(),
   viewsCount: integer('views_count').default(0).notNull(),
   likesCount: integer('likes_count').default(0).notNull(),
   createdAt: timestampWithTimezone('created_at').defaultNow().notNull(),
-});
+}, (table) => [
+  check(
+    'videos_moderation_status_check',
+    sql`${table.moderationStatus} in ('pending', 'approved', 'removed')`,
+  ),
+]);
 
 // ==========================================
 // VIDEO LIKES TABLE
@@ -332,9 +364,15 @@ export const comments = pgTable('comments', {
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull(),
   text: text('text').notNull(),
+  moderationStatus: text('moderation_status').default('approved').notNull(),
   likesCount: integer('likes_count').default(0).notNull(),
   createdAt: timestampWithTimezone('created_at').defaultNow().notNull(),
-});
+}, (table) => [
+  check(
+    'comments_moderation_status_check',
+    sql`${table.moderationStatus} in ('pending', 'approved', 'removed')`,
+  ),
+]);
 
 // ==========================================
 // COMMENT LIKES TABLE
@@ -442,8 +480,14 @@ export const messages = pgTable('messages', {
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull(),
   text: text('text').notNull(),
+  moderationStatus: text('moderation_status').default('approved').notNull(),
   createdAt: timestampWithTimezone('created_at').defaultNow().notNull(),
-});
+}, (table) => [
+  check(
+    'messages_moderation_status_check',
+    sql`${table.moderationStatus} in ('pending', 'approved', 'removed')`,
+  ),
+]);
 
 // ==========================================
 // NOTIFICATIONS TABLE
@@ -513,6 +557,162 @@ export const adminUsers = pgTable('admin_users', {
   lastLoginAt: timestampWithTimezone('last_login_at'),
   createdAt: timestampWithTimezone('created_at').defaultNow().notNull(),
 });
+
+export const userBlocks = pgTable(
+  'user_blocks',
+  {
+    blockerId: uuid('blocker_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    blockedUserId: uuid('blocked_user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    createdAt: timestampWithTimezone('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.blockerId, table.blockedUserId] }),
+    index('user_blocks_blocked_user_id_idx').on(table.blockedUserId),
+    check(
+      'user_blocks_no_self_block_check',
+      sql`${table.blockerId} <> ${table.blockedUserId}`,
+    ),
+  ],
+);
+
+export const contentReports = pgTable(
+  'content_reports',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    reporterId: uuid('reporter_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    targetType: text('target_type').notNull(),
+    targetId: uuid('target_id').notNull(),
+    reason: text('reason').notNull(),
+    description: text('description'),
+    status: text('status').default('submitted').notNull(),
+    createdAt: timestampWithTimezone('created_at').defaultNow().notNull(),
+    updatedAt: timestampWithTimezone('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('content_reports_one_open_per_reporter_target_idx')
+      .on(table.reporterId, table.targetType, table.targetId)
+      .where(sql`${table.status} in ('submitted', 'reviewing')`),
+    index('content_reports_reporter_created_at_idx').on(
+      table.reporterId,
+      table.createdAt,
+    ),
+    index('content_reports_status_created_at_idx').on(
+      table.status,
+      table.createdAt,
+    ),
+    index('content_reports_target_idx').on(table.targetType, table.targetId),
+    check(
+      'content_reports_target_type_check',
+      sql`${table.targetType} in ('video', 'comment', 'story', 'story_reply', 'profile', 'message')`,
+    ),
+    check(
+      'content_reports_reason_check',
+      sql`${table.reason} in ('harassment_bullying', 'hate_speech', 'sexual_content', 'violence', 'spam', 'impersonation', 'other')`,
+    ),
+    check(
+      'content_reports_status_check',
+      sql`${table.status} in ('submitted', 'reviewing', 'dismissed', 'actioned')`,
+    ),
+  ],
+);
+
+export const termsAcceptances = pgTable(
+  'terms_acceptances',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    accepted: boolean('accepted').notNull(),
+    termsVersion: text('terms_version').notNull(),
+    acceptedAt: timestampWithTimezone('accepted_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('terms_acceptances_user_version_idx').on(
+      table.userId,
+      table.termsVersion,
+    ),
+    index('terms_acceptances_user_accepted_at_idx').on(
+      table.userId,
+      table.acceptedAt,
+    ),
+  ],
+);
+
+export const moderationRecords = pgTable(
+  'moderation_records',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    targetType: text('target_type').notNull(),
+    targetId: uuid('target_id').notNull(),
+    submitterId: uuid('submitter_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    status: text('status').default('pending').notNull(),
+    reason: text('reason'),
+    reviewedByAdminId: uuid('reviewed_by_admin_id').references(
+      () => adminUsers.id,
+      { onDelete: 'set null' },
+    ),
+    reviewedAt: timestampWithTimezone('reviewed_at'),
+    createdAt: timestampWithTimezone('created_at').defaultNow().notNull(),
+    updatedAt: timestampWithTimezone('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('moderation_records_target_idx').on(
+      table.targetType,
+      table.targetId,
+    ),
+    index('moderation_records_status_created_at_idx').on(
+      table.status,
+      table.createdAt,
+    ),
+    check(
+      'moderation_records_status_check',
+      sql`${table.status} in ('pending', 'approved', 'removed')`,
+    ),
+    check(
+      'moderation_records_target_type_check',
+      sql`${table.targetType} in ('profile', 'video', 'comment', 'story', 'message', 'story_reply')`,
+    ),
+  ],
+);
+
+export const moderationActions = pgTable(
+  'moderation_actions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    adminId: uuid('admin_id')
+      .references(() => adminUsers.id, { onDelete: 'restrict' })
+      .notNull(),
+    targetType: text('target_type').notNull(),
+    targetId: uuid('target_id').notNull(),
+    reportId: uuid('report_id').references(() => contentReports.id, {
+      onDelete: 'set null',
+    }),
+    action: text('action').notNull(),
+    reason: text('reason'),
+    details: jsonb('details').$type<Record<string, unknown>>(),
+    createdAt: timestampWithTimezone('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('moderation_actions_target_created_at_idx').on(
+      table.targetType,
+      table.targetId,
+      table.createdAt,
+    ),
+    index('moderation_actions_admin_created_at_idx').on(
+      table.adminId,
+      table.createdAt,
+    ),
+  ],
+);
 
 // ==========================================
 // RELATIONS DEFINITIONS (For ease of querying in ORM if needed)

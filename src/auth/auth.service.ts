@@ -1,6 +1,7 @@
 import {
   Injectable,
   BadRequestException,
+  ForbiddenException,
   UnauthorizedException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -13,6 +14,8 @@ import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { FirebaseService } from './firebase.service';
+import { EmailService } from '../notifications/email.service';
+import { screenUgcText } from '../moderation/content-screening';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 
@@ -22,9 +25,14 @@ export class AuthService {
     private readonly userRepository: UserRepository,
     private readonly jwtService: JwtService,
     private readonly firebaseService: FirebaseService,
+    private readonly emailService: EmailService,
   ) {}
 
   async register(dto: RegisterDto) {
+    const termsVersion = this.requireTermsAcceptance(
+      dto.termsAccepted,
+      dto.termsVersion,
+    );
     const email = dto.email?.trim() || null;
     if (email) {
       const existing = await this.userRepository.findByEmail(email);
@@ -59,7 +67,13 @@ export class AuthService {
     const trkCode = await this.userRepository.generateTrkCode();
 
     // Construct user DB record
-    const user = await this.userRepository.create({
+    const screening = screenUgcText(
+      dto.username,
+      dto.fullName,
+      dto.stageName,
+      dto.bio,
+    );
+    const user = await this.userRepository.createWithTerms({
       username: dto.username,
       email,
       password: hashedPassword,
@@ -112,7 +126,8 @@ export class AuthService {
       resume: dto.resume,
       awards: dto.awards,
       bio: dto.bio,
-    });
+      profileModerationStatus: 'pending',
+    }, termsVersion, ...(screening.flagged ? [screening.reason] : []));
 
     const token = await this.generateToken(
       user.id,
@@ -169,6 +184,7 @@ export class AuthService {
         'Invalid credentials. Password does not match.',
       );
     }
+    await this.assertAccountActive(user);
 
     const token = await this.generateToken(
       user.id,
@@ -205,18 +221,26 @@ export class AuthService {
     let user = await this.userRepository.findByEmail(email);
 
     if (!user) {
+      const termsVersion = this.requireTermsAcceptance(
+        dto.termsAccepted,
+        dto.termsVersion,
+      );
       // Generate TRK code for new Google users too
       const trkCode = await this.userRepository.generateTrkCode();
       const randomPassword = await bcrypt.hash(crypto.randomUUID(), 10);
-      user = await this.userRepository.create({
+      const fullName = decoded.name || email.split('@')[0] || 'Google User';
+      const screening = screenUgcText(fullName);
+      user = await this.userRepository.createWithTerms({
         email,
         password: randomPassword,
-        fullName: decoded.name || email.split('@')[0] || 'Google User',
+        fullName,
         profilePhoto: decoded.picture || null,
         role: 'artist',
         trkCode,
-      });
+        profileModerationStatus: 'pending',
+      }, termsVersion, ...(screening.flagged ? [screening.reason] : []));
     }
+    await this.assertAccountActive(user);
 
     const token = await this.generateToken(
       user.id,
@@ -292,23 +316,11 @@ export class AuthService {
       );
       resetUrl.searchParams.set('af_web_dp', browserResetUrl);
 
-      const response = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: fromEmail,
-          to: [user.email || dto.email],
-          subject: 'Reset your Casting account password',
-          text: `Use this link to reset your password. It expires in 30 minutes:\n\n${resetUrl.toString()}\n\nIf you did not request this, you can ignore this email.`,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Resend returned HTTP ${response.status}`);
-      }
+      await this.emailService.sendTextEmail(
+        [user.email || dto.email],
+        'Reset your Casting account password',
+        `Use this link to reset your password. It expires in 30 minutes:\n\n${resetUrl.toString()}\n\nIf you did not request this, you can ignore this email.`,
+      );
     } catch {
       await this.userRepository.clearPasswordResetToken(user.id, tokenHash);
       throw new ServiceUnavailableException(
@@ -381,6 +393,98 @@ export class AuthService {
     }
 
     return { message: 'Account and associated data successfully deleted.' };
+  }
+
+  getTermsInfo() {
+    return {
+      required: true,
+      version: this.currentTermsVersion(),
+      termsUrl: process.env.TERMS_URL || null,
+    };
+  }
+
+  async acceptCurrentTerms(
+    userId: string,
+    accepted: boolean,
+    version?: string,
+  ) {
+    this.requireTermsAcceptance(accepted, version);
+    const acceptance = await this.userRepository.recordTermsAcceptance(
+      userId,
+      this.currentTermsVersion(),
+    );
+    return {
+      accepted: acceptance.accepted,
+      termsVersion: acceptance.termsVersion,
+      acceptedAt: acceptance.acceptedAt,
+    };
+  }
+
+  async getTermsStatus(userId: string) {
+    const currentVersion = this.currentTermsVersion();
+    const acceptance = await this.userRepository.getTermsAcceptance(
+      userId,
+      currentVersion,
+    );
+    return {
+      accepted: Boolean(acceptance),
+      termsVersion: currentVersion,
+      acceptedAt: acceptance?.acceptedAt ?? null,
+    };
+  }
+
+  private requireTermsAcceptance(
+    accepted: boolean | undefined,
+    version?: string,
+  ) {
+    if (accepted !== true) {
+      throw new BadRequestException(
+        'You must accept the Terms of Use to create an account.',
+      );
+    }
+    const currentVersion = this.currentTermsVersion();
+    if (version && version !== currentVersion) {
+      throw new BadRequestException(
+        'The Terms of Use have changed. Review and accept the current version.',
+      );
+    }
+    return currentVersion;
+  }
+
+  private async assertAccountActive(user: {
+    id?: string;
+    accountStatus?: string;
+    suspendedUntil?: Date | string | null;
+  }) {
+    if (user.accountStatus === 'banned') {
+      throw new ForbiddenException('This account has been banned.');
+    }
+    const suspendedUntil = user.suspendedUntil
+      ? new Date(user.suspendedUntil)
+      : null;
+    if (
+      user.accountStatus === 'suspended' &&
+      (!suspendedUntil || suspendedUntil > new Date())
+    ) {
+      throw new ForbiddenException('This account is temporarily suspended.');
+    }
+    if (
+      user.accountStatus === 'suspended' &&
+      suspendedUntil &&
+      suspendedUntil <= new Date() &&
+      user.id &&
+      typeof this.userRepository.update === 'function'
+    ) {
+      await this.userRepository.update(user.id, {
+        accountStatus: 'active',
+        suspendedUntil: null,
+        statusReason: null,
+      });
+    }
+  }
+
+  private currentTermsVersion() {
+    return process.env.TERMS_VERSION?.trim() || '1.0';
   }
 
   private async generateToken(

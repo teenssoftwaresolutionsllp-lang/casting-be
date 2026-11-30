@@ -3,7 +3,9 @@ import {
   Get,
   Patch,
   Post,
+  Delete,
   Param,
+  ParseUUIDPipe,
   Query,
   Body,
   UseGuards,
@@ -66,6 +68,14 @@ export class UserController {
     return this.userService.exploreCreators(user?.sub, query, category);
   }
 
+  @Get('users/blocked')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'List accounts blocked by the current user' })
+  async getBlockedUsers(@CurrentUser() user: { sub: string }) {
+    return this.userService.getBlockedUsers(user.sub);
+  }
+
   @Get('users/:id')
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get another user public profile details and follow status' })
@@ -85,4 +95,27 @@ export class UserController {
   async toggleFollow(@CurrentUser() user: any, @Param('id') targetId: string) {
     return this.userService.toggleFollow(user.sub, targetId);
   }
+
+  @Post('users/:id/block')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Block a user and remove mutual follow relationships' })
+  async blockUser(
+    @CurrentUser() user: { sub: string },
+    @Param('id', ParseUUIDPipe) targetId: string,
+  ) {
+    return this.userService.blockUser(user.sub, targetId);
+  }
+
+  @Delete('users/:id/block')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Unblock a previously blocked user' })
+  async unblockUser(
+    @CurrentUser() user: { sub: string },
+    @Param('id', ParseUUIDPipe) targetId: string,
+  ) {
+    return this.userService.unblockUser(user.sub, targetId);
+  }
+
 }

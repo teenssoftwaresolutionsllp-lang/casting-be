@@ -24,7 +24,7 @@ export class AuditionRepository {
       .returning();
     return created;
   }
-
+  
   async deleteById(id: string) {
     const [deleted] = await this.db
       .delete(schema.auditions)
