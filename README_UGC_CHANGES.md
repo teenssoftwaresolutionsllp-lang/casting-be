@@ -106,6 +106,9 @@ project.
 - Earlier migration work was run against the database configured by the local
   `.env`; that does not confirm a separate production/EC2 database is migrated.
   Hotfix migration `0012` has **not** been run.
+- CI now packages the successful build output and deploys that artifact to EC2,
+  avoiding a second memory-intensive build on the server. EC2 still installs
+  dependencies and runs database migrations before restart.
 - Changed the example PostgreSQL connection string to use
   `sslmode=verify-full`.
 - Added a shared email service and reused it for existing password-reset email
@@ -174,6 +177,8 @@ and still requires acceptance.
 
 - Hotfix 2.0: NestJS build passed; all 176 backend Jest tests passed.
 - `npx drizzle-kit check` passed and `git diff --check` passed.
+- CI artifact packaging layout and deployment workflow syntax were validated
+  locally; the updated deployment workflow itself has not yet run.
 - The new migration has not been applied to any database.
 - Local signup returned `201 Created` using the active Terms version; the
   temporary test account was deleted afterward.
@@ -183,7 +188,7 @@ and still requires acceptance.
 
 ## Deployment and configuration checklist
 
-1. Run CI tests and build before deploying.
+1. Run CI tests and build; deployment uses the build artifact produced by CI.
 2. Ensure the deployment database's `DATABASE_URL` is correct and run
    `npm run migrate` there before restarting the service; confirm migration
    `0012` completes successfully.

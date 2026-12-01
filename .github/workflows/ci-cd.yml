@@ -39,6 +39,16 @@ jobs:
       - name: Build application
         run: npm run build
 
+      - name: Package build output
+        run: tar -czf casting-be-dist.tar.gz dist
+
+      - name: Upload build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: casting-be-dist
+          path: casting-be-dist.tar.gz
+          if-no-files-found: error
+
   deploy:
     name: Deploy to EC2
     needs: ci
@@ -46,6 +56,12 @@ jobs:
     runs-on: ubuntu-latest
     environment: "Production – casting-be"
     steps:
+      - name: Download build output
+        uses: actions/download-artifact@v4
+        with:
+          name: casting-be-dist
+          path: deploy-artifact
+
       - name: Configure SSH
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
@@ -64,11 +80,27 @@ jobs:
           printf '%s\n' "$EC2_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           chmod 600 "$HOME/.ssh/ec2_deploy_key" "$HOME/.ssh/known_hosts"
 
+      - name: Copy build output to EC2
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          DEPLOY_COMMIT: ${{ github.sha }}
+        run: |
+          scp \
+            -i "$HOME/.ssh/ec2_deploy_key" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            "$GITHUB_WORKSPACE/deploy-artifact/casting-be-dist.tar.gz" \
+            "$EC2_USER@$EC2_HOST:/tmp/casting-be-dist-$DEPLOY_COMMIT.tar.gz"
+
       - name: Deploy and verify service
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
           EC2_USER: ${{ secrets.EC2_USER }}
           DEPLOY_COMMIT: ${{ github.sha }}
+          DEPLOY_RUN_ID: ${{ github.run_id }}
+          DEPLOY_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           ssh \
             -i "$HOME/.ssh/ec2_deploy_key" \
@@ -76,11 +108,14 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
             "$EC2_USER@$EC2_HOST" \
-            "bash -s -- deployment-setup /home/ubuntu/casting-be $DEPLOY_COMMIT" <<'REMOTE'
+            "bash -s -- deployment-setup /home/ubuntu/casting-be $DEPLOY_COMMIT /tmp/casting-be-dist-$DEPLOY_COMMIT.tar.gz $DEPLOY_RUN_ID $DEPLOY_RUN_ATTEMPT" <<'REMOTE'
           set -Eeuo pipefail
           deploy_branch="$1"
           app_dir="$2"
           deploy_commit="$3"
+          artifact_path="$4"
+          run_id="$5"
+          run_attempt="$6"
 
           export NVM_DIR="$HOME/.nvm"
           if [ -s "$NVM_DIR/nvm.sh" ]; then
@@ -94,21 +129,41 @@ jobs:
             echo "Branch advanced after this workflow's CI run; refusing to deploy an untested commit." >&2
             exit 1
           fi
-          if ! git diff --quiet -- src/notifications/notification.service.ts ||
-            ! git diff --cached --quiet -- src/notifications/notification.service.ts; then
+          if ! git diff --quiet -- src/notifications/notification.service.ts src/notifications/fcm.service.ts ||
+            ! git diff --cached --quiet -- src/notifications/notification.service.ts src/notifications/fcm.service.ts; then
             git stash push \
-              -m "preserve EC2 notification.service.ts before deploy $deploy_commit" \
-              -- src/notifications/notification.service.ts
+              -m "preserve EC2 notification changes before deploy $deploy_commit" \
+              -- src/notifications/notification.service.ts src/notifications/fcm.service.ts
           fi
           git checkout --detach "$deploy_commit"
           npm ci
-          npm run build
           npm run migrate
+
+          stage_dir="$app_dir/.dist-stage-$deploy_commit-$run_id-$run_attempt"
+          backup_dir="$app_dir/.dist-backup-$deploy_commit-$run_id-$run_attempt"
+          mkdir -p "$stage_dir"
+          test -f "$artifact_path"
+          tar -xzf "$artifact_path" -C "$stage_dir"
+          test -f "$stage_dir/dist/src/main.js"
+          if [ -d "$app_dir/dist" ]; then
+            mv "$app_dir/dist" "$backup_dir"
+          fi
+          if ! mv "$stage_dir/dist" "$app_dir/dist"; then
+            if [ -d "$backup_dir" ] && [ ! -e "$app_dir/dist" ]; then
+              mv "$backup_dir" "$app_dir/dist"
+            fi
+            exit 1
+          fi
+          rmdir "$stage_dir"
+          rm -f "$artifact_path"
           pm2 restart casting-be --update-env
 
           for attempt in $(seq 1 12); do
             if curl --fail --silent --show-error http://127.0.0.1:3000/api/docs >/dev/null; then
               echo "Deployment health check passed."
+              if [ -d "$backup_dir" ]; then
+                rm -rf "$backup_dir"
+              fi
               exit 0
             fi
             sleep 5
