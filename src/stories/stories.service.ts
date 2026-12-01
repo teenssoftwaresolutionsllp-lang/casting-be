@@ -1,13 +1,14 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { MediaService } from '../media/media.service.js';
 import { StoriesRepository } from './stories.repository.js';
 import { NotificationService } from '../notifications/notification.service.js';
-import { screenUgcText } from '../moderation/content-screening.js';
 
 const STORY_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class StoriesService {
+  private readonly logger = new Logger(StoriesService.name);
+
   constructor(
     private readonly storiesRepository: StoriesRepository,
     private readonly mediaService: MediaService,
@@ -21,7 +22,7 @@ export class StoriesService {
       mediaUrl: key, // Store S3 key instead of full URL
       mediaType: file.mimetype.startsWith('video/') ? 'video' : 'image',
       expiresAt: new Date(Date.now() + STORY_LIFETIME_MS),
-      moderationStatus: 'pending',
+      moderationStatus: 'approved',
     });
     return {
       ...created,
@@ -121,7 +122,13 @@ export class StoriesService {
               entityId: storyId,
             },
           )
-          .catch(() => undefined);
+          .catch((error: unknown) =>
+            this.logger.error(
+              `Failed to notify story owner: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            ),
+          );
       }
 
       return { liked: true };
@@ -146,14 +153,27 @@ export class StoriesService {
       throw new NotFoundException('Active story not found.');
     }
 
-    const screening = screenUgcText(text);
     const reply = await this.storiesRepository.createStoryReply(
       storyId,
       userId,
       text,
-      'pending',
-      ...(screening.flagged ? [screening.reason] : []),
+      'approved',
     );
+    if (story.creatorId !== userId) {
+      this.notificationService
+        .createNotification(
+          story.creatorId,
+          'Story reply 💬',
+          'Someone replied to your story.',
+          {
+            actorId: userId,
+            type: 'STORY_REPLIED',
+            entityType: 'STORY',
+            entityId: storyId,
+          },
+        )
+        .catch(() => undefined);
+    }
     return reply;
   }
 }

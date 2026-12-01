@@ -6,7 +6,7 @@
  * bans a user on a keyword match. Instead, it flags suspicious or high-risk
  * text (spam/scam URLs, severe abuse patterns, flooding) with
  * `flagged_text_review` so administrators can prioritize it in the manual
- * moderation queue, while all new/edited UGC remains `pending` until reviewed.
+ * moderation queue. Only flagged video/photo posts are held for review.
  */
 
 export type ModerationScreeningReason =

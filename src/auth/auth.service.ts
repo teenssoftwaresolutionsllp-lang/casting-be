@@ -15,7 +15,6 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { FirebaseService } from './firebase.service';
 import { EmailService } from '../notifications/email.service';
-import { screenUgcText } from '../moderation/content-screening';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 
@@ -67,12 +66,6 @@ export class AuthService {
     const trkCode = await this.userRepository.generateTrkCode();
 
     // Construct user DB record
-    const screening = screenUgcText(
-      dto.username,
-      dto.fullName,
-      dto.stageName,
-      dto.bio,
-    );
     const user = await this.userRepository.createWithTerms({
       username: dto.username,
       email,
@@ -126,8 +119,8 @@ export class AuthService {
       resume: dto.resume,
       awards: dto.awards,
       bio: dto.bio,
-      profileModerationStatus: 'pending',
-    }, termsVersion, ...(screening.flagged ? [screening.reason] : []));
+      profileModerationStatus: 'approved',
+    }, termsVersion);
 
     const token = await this.generateToken(
       user.id,
@@ -229,7 +222,6 @@ export class AuthService {
       const trkCode = await this.userRepository.generateTrkCode();
       const randomPassword = await bcrypt.hash(crypto.randomUUID(), 10);
       const fullName = decoded.name || email.split('@')[0] || 'Google User';
-      const screening = screenUgcText(fullName);
       user = await this.userRepository.createWithTerms({
         email,
         password: randomPassword,
@@ -237,8 +229,8 @@ export class AuthService {
         profilePhoto: decoded.picture || null,
         role: 'artist',
         trkCode,
-        profileModerationStatus: 'pending',
-      }, termsVersion, ...(screening.flagged ? [screening.reason] : []));
+        profileModerationStatus: 'approved',
+      }, termsVersion);
     }
     await this.assertAccountActive(user);
 

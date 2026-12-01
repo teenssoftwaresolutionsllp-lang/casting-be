@@ -202,6 +202,7 @@ describe('OtpAuthService', () => {
         role: 'artist',
         phone: '919876543210',
         password: null,
+        profileModerationStatus: 'approved',
         phoneVerifiedAt: expect.any(Date),
       }),
       '1.0',

@@ -8,7 +8,6 @@ import {
 import { UserRepository } from './user.repository';
 import { NotificationService } from '../notifications/notification.service';
 import { S3Service } from '../storage/s3.service.js';
-import { screenUgcText } from '../moderation/content-screening.js';
 
 @Injectable()
 export class UserService {
@@ -86,24 +85,7 @@ export class UserService {
       }
     }
 
-    const needsReview = ['username', 'bio', 'fullName', 'stageName'].some((field) =>
-      Object.prototype.hasOwnProperty.call(updates, field),
-    );
-    const screening = needsReview
-      ? screenUgcText(
-          updates.username as string | undefined,
-          updates.bio as string | undefined,
-          updates.fullName as string | undefined,
-          updates.stageName as string | undefined,
-        )
-      : null;
-    const updated = needsReview
-      ? await this.userRepository.updateProfileWithReview(
-          id,
-          updates,
-          ...(screening?.flagged ? [screening.reason] : []),
-        )
-      : await this.userRepository.update(id, updates);
+    const updated = await this.userRepository.update(id, updates);
     if (!updated) throw new NotFoundException('User not found.');
     return updated;
   }

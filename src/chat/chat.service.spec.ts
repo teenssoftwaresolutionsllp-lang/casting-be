@@ -4,16 +4,19 @@ import { ChatService } from './chat.service';
 describe('ChatService', () => {
   let repository: Record<string, jest.Mock>;
   let service: ChatService;
+  let notificationService: { createNotification: jest.Mock };
 
   beforeEach(() => {
     repository = {
       findChatBetweenUsers: jest.fn(),
       createChat: jest.fn(),
       getUserChats: jest.fn(),
+      getOtherParticipants: jest.fn().mockResolvedValue([]),
       getMessages: jest.fn(),
       sendMessage: jest.fn(),
     };
-    service = new ChatService(repository as any);
+    notificationService = { createNotification: jest.fn().mockResolvedValue({}) };
+    service = new ChatService(repository as any, notificationService as any);
   });
 
   it('propagates block errors when starting a chat with a blocked user', async () => {
@@ -40,20 +43,69 @@ describe('ChatService', () => {
     ]);
   });
 
-  it('flags suspicious messages for prioritized manual review', async () => {
-    repository.sendMessage.mockResolvedValue({ id: 'm1', moderationStatus: 'pending' });
+  it('sends an introductory message while a request is pending', async () => {
+    repository.findChatBetweenUsers.mockResolvedValue(null);
+    repository.createChat.mockResolvedValue('chat-1');
+    repository.getOtherParticipants.mockResolvedValue(['user-2']);
+    repository.sendMessage.mockResolvedValue({
+      id: 'm1',
+      chatRequestStatus: 'pending',
+    });
 
-    await service.sendMessage(
-      'chat-1',
-      'user-1',
-      'Earn $1000 daily! whatsapp me on +123456',
+    await expect(
+      service.findOrCreateChat('user-1', 'user-2'),
+    ).resolves.toEqual({ chatId: 'chat-1', requestStatus: 'pending' });
+
+    await service.sendMessage('chat-1', 'user-1', 'Hello');
+
+    expect(repository.sendMessage).toHaveBeenCalledWith('chat-1', 'user-1', 'Hello');
+    expect(notificationService.createNotification).toHaveBeenCalledWith(
+      'user-2',
+      'New chat request',
+      'Someone wants to start a conversation with you.',
+      expect.objectContaining({ entityId: 'chat-1' }),
     );
+  });
 
-    expect(repository.sendMessage).toHaveBeenCalledWith(
+  it('notifies recipients for messages in accepted chats', async () => {
+    repository.sendMessage.mockResolvedValue({
+      id: 'm1',
+      chatRequestStatus: 'accepted',
+    });
+    repository.getOtherParticipants.mockResolvedValue(['user-2']);
+
+    await service.sendMessage('chat-1', 'user-1', 'Hello again');
+
+    expect(notificationService.createNotification).toHaveBeenCalledWith(
+      'user-2',
+      'New message',
+      'You have received a new message.',
+      expect.objectContaining({ entityId: 'chat-1' }),
+    );
+  });
+
+  it('lets only the recipient-side API accept or decline requests', async () => {
+    repository.acceptChatRequest = jest
+      .fn()
+      .mockResolvedValue({ chatId: 'chat-1', requestStatus: 'accepted' });
+    repository.declineChatRequest = jest
+      .fn()
+      .mockResolvedValue({ chatId: 'chat-2', requestStatus: 'declined' });
+
+    await expect(
+      service.acceptChatRequest('chat-1', 'recipient-id'),
+    ).resolves.toEqual({ chatId: 'chat-1', requestStatus: 'accepted' });
+    await expect(
+      service.declineChatRequest('chat-2', 'recipient-id'),
+    ).resolves.toEqual({ chatId: 'chat-2', requestStatus: 'declined' });
+
+    expect(repository.acceptChatRequest).toHaveBeenCalledWith(
       'chat-1',
-      'user-1',
-      'Earn $1000 daily! whatsapp me on +123456',
-      'flagged_text_review',
+      'recipient-id',
+    );
+    expect(repository.declineChatRequest).toHaveBeenCalledWith(
+      'chat-2',
+      'recipient-id',
     );
   });
 });

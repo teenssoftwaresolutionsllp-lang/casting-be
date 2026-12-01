@@ -42,13 +42,15 @@ export class UserRepository {
           termsVersion,
         });
       }
-      await tx.insert(schema.moderationRecords).values({
-        targetType: 'profile',
-        targetId: created.id,
-        submitterId: created.id,
-        status: 'pending',
-        reason: moderationReason,
-      });
+      if (user.profileModerationStatus === 'pending') {
+        await tx.insert(schema.moderationRecords).values({
+          targetType: 'profile',
+          targetId: created.id,
+          submitterId: created.id,
+          status: 'pending',
+          reason: moderationReason,
+        });
+      }
       return created;
     });
   }

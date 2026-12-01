@@ -10,6 +10,7 @@ describe('StoriesService', () => {
     markViewed: jest.Mock;
     deleteById: jest.Mock;
     isBlockedEitherWay: jest.Mock;
+    createStoryReply: jest.Mock;
   };
   let mediaService: {
     uploadFile: jest.Mock;
@@ -28,6 +29,7 @@ describe('StoriesService', () => {
       markViewed: jest.fn(),
       deleteById: jest.fn(),
       isBlockedEitherWay: jest.fn().mockResolvedValue(false),
+      createStoryReply: jest.fn().mockResolvedValue({ id: 'reply-id' }),
     };
     mediaService = {
       uploadFile: jest.fn().mockResolvedValue({
@@ -57,6 +59,7 @@ describe('StoriesService', () => {
     expect(mediaService.uploadFile).toHaveBeenCalledWith(file, 'stories');
     expect(result.creatorId).toBe('creator-id');
     expect(result.mediaType).toBe('image');
+    expect(result.moderationStatus).toBe('approved');
     expect(result.mediaUrl).toBe('https://cdn.example/story.jpg');
     expect(result.key).toBe('stories/test.jpg');
     expect(result.expiresAt.getTime()).toBeGreaterThanOrEqual(now + 24 * 60 * 60 * 1000);
@@ -71,6 +74,7 @@ describe('StoriesService', () => {
     await service.getFeed('viewer-id', 500, -4);
 
     expect(repository.create.mock.calls[0][0].mediaType).toBe('video');
+    expect(repository.create.mock.calls[0][0].moderationStatus).toBe('approved');
     expect(repository.getFeed).toHaveBeenCalledWith('viewer-id', 50, 0);
   });
 
@@ -79,6 +83,31 @@ describe('StoriesService', () => {
 
     await expect(service.markViewed('story-id', 'viewer-id')).resolves.toEqual({ viewed: true });
     expect(repository.markViewed).toHaveBeenCalledWith('story-id', 'viewer-id');
+  });
+
+  it('publishes ordinary story replies without admin moderation', async () => {
+    repository.findById.mockResolvedValue({
+      creatorId: 'story-owner',
+      expiresAt: new Date(Date.now() + 60_000),
+      moderationStatus: 'approved',
+      creatorAccountStatus: 'active',
+      creatorProfileModerationStatus: 'approved',
+    });
+
+    await service.replyToStory('story-id', 'viewer-id', 'Nice story');
+
+    expect(repository.createStoryReply).toHaveBeenCalledWith(
+      'story-id',
+      'viewer-id',
+      'Nice story',
+      'approved',
+    );
+    expect(notificationService.createNotification).toHaveBeenCalledWith(
+      'story-owner',
+      'Story reply 💬',
+      'Someone replied to your story.',
+      expect.objectContaining({ type: 'STORY_REPLIED' }),
+    );
   });
 
   it('rejects missing or expired stories when marking them viewed', async () => {

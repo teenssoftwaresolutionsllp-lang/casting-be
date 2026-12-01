@@ -94,6 +94,7 @@ describe('AuthService - Google Login', () => {
         fullName: 'New Google User',
         role: 'artist',
         profilePhoto: 'https://example.com/new-pic.jpg',
+        profileModerationStatus: 'approved',
       }),
       '1.0',
     );

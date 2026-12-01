@@ -443,8 +443,25 @@ export const applications = pgTable('applications', {
 // ==========================================
 export const chats = pgTable('chats', {
   id: uuid('id').defaultRandom().primaryKey(),
+  requestStatus: text('request_status').default('accepted').notNull(),
+  requesterId: uuid('requester_id').references(() => users.id, {
+    onDelete: 'cascade',
+  }),
   createdAt: timestampWithTimezone('created_at').defaultNow().notNull(),
-});
+}, (table) => [
+  check(
+    'chats_request_status_check',
+    sql`${table.requestStatus} in ('pending', 'accepted', 'declined')`,
+  ),
+  check(
+    'chats_pending_requester_check',
+    sql`${table.requestStatus} <> 'pending' or ${table.requesterId} is not null`,
+  ),
+  index('chats_request_status_requester_idx').on(
+    table.requestStatus,
+    table.requesterId,
+  ),
+]);
 
 // ==========================================
 // CHAT PARTICIPANTS TABLE

@@ -1,14 +1,16 @@
-# Backend UGC Safeguards — Changes Since `4422c37`
+# Hotfix 2.0 — Backend UGC Publishing and Chat Requests
 
-This document summarizes the uncommitted backend changes relative to the
-repository's previous commit, `4422c37` (`applications count`). It supplements
-the main [README](./README.md); it does not replace it.
+This document summarizes the backend UGC safeguards and the Hotfix 2.0 changes
+that restore normal publishing behavior and add recipient-approved chat
+requests. It supplements the main [README](./README.md); it does not replace it.
+Hotfix 2.0 is currently local/uncommitted; its migration has not been run.
 
 ## Scope
 
 These changes add backend support for user-generated-content safeguards and
-account moderation. No Flutter or other frontend files were changed. The
-separate Flutter project must send the active Terms version when registering.
+account moderation. No Flutter or other frontend files were changed. New
+clients should send the active Terms version; legacy password-registration
+clients may omit the Terms field for compatibility.
 
 ## What changed
 
@@ -39,12 +41,22 @@ separate Flutter project must send the active Terms version when registering.
 
 ### Moderation and account status
 
-- Added `pending`, `approved`, and `removed` visibility states and a manual
-  administrator review queue for new posts, comments, stories, story replies,
-  messages, and relevant profile changes/registrations.
-- Added a lightweight text-screening helper to flag suspicious spam/scam
-  patterns for prioritized manual review. It does not automatically ban users
-  based on a keyword match.
+- Added `pending`, `approved`, and `removed` visibility states and an
+  administrator review queue. Hotfix 2.0 restores normal publishing for
+  profiles, comments, stories, story replies, and messages.
+- New videos and photos publish immediately unless their title or description
+  matches the lightweight suspicious-text screen; only those flagged posts
+  are held for administrator review. The screen does not analyze image, video,
+  or audio media and does not automatically ban users.
+- Migration `0012_dazzling_zarek.sql` restores previously pending unflagged
+  videos/photos, comments, stories, story replies, messages, profiles, and
+  non-video moderation records. A video/photo remains pending only when it has
+  a pending `flagged_text_review` record.
+- New chats are message requests: the requester may send one introductory
+  message, and the recipient must accept before either user can continue
+  chatting. Existing chats default to accepted. Request inbox and accept/decline
+  APIs are available, but the Flutter app needs corresponding request UI
+  before this behavior is deployed to users.
 - Added administrator actions to approve/remove content and warn, suspend,
   ban, or restore accounts. Moderation actions are recorded in an audit log.
 - Added server-side account-status checks for password, Google, and OTP login
@@ -56,9 +68,9 @@ separate Flutter project must send the active Terms version when registering.
 
 **Moderation limitation:** no external AI image, video, or text moderation
 provider is configured. The screening helper is not a substitute for
-comprehensive semantic or visual classification. New UGC remains hidden until
-an administrator reviews it. The backend does not guarantee a 24-hour review
-time.
+comprehensive semantic or visual classification. Only text-flagged
+video/photo posts are held by this hotfix; user reports remain available for
+administrator review. The backend does not guarantee a 24-hour review time.
 
 ### Terms acceptance and authentication
 
@@ -66,8 +78,11 @@ time.
   timestamp.
 - Added `GET /auth/terms`, authenticated `GET /auth/terms/status`, and
   authenticated `POST /auth/terms/accept`.
-- Required Terms acceptance for password registration, first-time Google
-  registration, and OTP signup; existing-user login remains available.
+- Password registration accepts a missing Terms field for compatibility with
+  older clients; an explicit `false` is still rejected, and an omitted
+  acceptance is not recorded as acceptance. First-time Google registration and
+  OTP signup still require Terms acceptance; existing-user login remains
+  available.
 - Added rejection of banned/suspended accounts during login and protected
   access.
 
@@ -86,9 +101,11 @@ project.
   - `0009_crazy_the_fury.sql`
   - `0010_special_penance.sql`
   - `0011_empty_namora.sql`
-- Ran `npm run migrate` successfully against the database configured by the
-  local `.env`. This does not confirm that a separate production/EC2 database
-  has been migrated.
+  - `0012_dazzling_zarek.sql` (Hotfix 2.0: chat request fields and content
+    visibility backfill)
+- Earlier migration work was run against the database configured by the local
+  `.env`; that does not confirm a separate production/EC2 database is migrated.
+  Hotfix migration `0012` has **not** been run.
 - Changed the example PostgreSQL connection string to use
   `sslmode=verify-full`.
 - Added a shared email service and reused it for existing password-reset email
@@ -110,6 +127,9 @@ All paths below are relative to the backend origin, e.g.
 | `GET` | `/users/blocked` | List accounts you blocked |
 | `GET` | `/auth/terms/status` | Check current Terms acceptance |
 | `POST` | `/auth/terms/accept` | Record acceptance of current Terms |
+| `GET` | `/chats/requests` | List incoming chat requests |
+| `POST` | `/chats/:id/accept` | Accept an incoming chat request |
+| `POST` | `/chats/:id/decline` | Decline an incoming chat request |
 
 Example report request:
 
@@ -145,26 +165,28 @@ JWT is not sufficient.
 ### Public Terms information
 
 `GET /auth/terms` returns the required flag, active version, and optional URL.
-New account requests must include `termsAccepted: true` and should submit the
-version returned by this endpoint. OTP signup uses `terms_accepted` and
-`terms_version`.
+New clients should send `termsAccepted: true` and the version returned by this
+endpoint. Legacy password signup may omit those fields; omission does not create
+a Terms acceptance record. OTP signup uses `terms_accepted` and `terms_version`
+and still requires acceptance.
 
 ## Verification performed
 
-- NestJS build passed.
-- The full backend Jest suite passed during implementation; rerun it against
-  the final worktree before merging/deployment.
+- Hotfix 2.0: NestJS build passed; all 176 backend Jest tests passed.
+- `npx drizzle-kit check` passed and `git diff --check` passed.
+- The new migration has not been applied to any database.
 - Local signup returned `201 Created` using the active Terms version; the
   temporary test account was deleted afterward.
 - Local `GET /auth/terms` returned version `1.0`.
-- Migration command completed successfully against the locally configured
-  database.
+- Earlier migrations were run against the locally configured database; this
+  does not include Hotfix 2.0 migration `0012`.
 
 ## Deployment and configuration checklist
 
 1. Run CI tests and build before deploying.
 2. Ensure the deployment database's `DATABASE_URL` is correct and run
-   `npm run migrate` there before restarting the service.
+   `npm run migrate` there before restarting the service; confirm migration
+   `0012` completes successfully.
 3. Configure `TERMS_VERSION` and `TERMS_URL` to match the published legal
    Terms and the version submitted by clients.
 4. Configure Resend and active admin email addresses for report notifications.
@@ -174,8 +196,10 @@ version returned by this endpoint. OTP signup uses `terms_accepted` and
    other credentials.
 7. Establish a staffed review process; manual review is required and no
    24-hour handling guarantee is implemented.
-8. Test the deployment database, email delivery, media access, and admin
-   review workflow in the target environment.
+8. Ship the Flutter chat-request inbox and accept/decline UI before enabling
+   new-chat request enforcement for users.
+9. Test the deployment database, email delivery, media access, chat requests,
+    and admin review workflow in the target environment.
 
 No claim of Apple compliance is made by this change summary. Operational
 readiness, legal Terms publication, client version alignment, and any required

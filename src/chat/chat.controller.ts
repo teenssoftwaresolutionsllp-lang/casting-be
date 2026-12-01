@@ -39,6 +39,32 @@ export class ChatController {
     return this.chatService.getUserChats(user.sub);
   }
 
+  @Get('requests')
+  @ApiOperation({ summary: 'List incoming chat requests that need acceptance' })
+  async getChatRequests(@CurrentUser() user: any) {
+    return this.chatService.getChatRequests(user.sub);
+  }
+
+  @Post(':id/accept')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Accept an incoming chat request' })
+  async acceptChatRequest(
+    @CurrentUser() user: any,
+    @Param('id', new ParseUUIDPipe()) chatId: string,
+  ) {
+    return this.chatService.acceptChatRequest(chatId, user.sub);
+  }
+
+  @Post(':id/decline')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Decline an incoming chat request' })
+  async declineChatRequest(
+    @CurrentUser() user: any,
+    @Param('id', new ParseUUIDPipe()) chatId: string,
+  ) {
+    return this.chatService.declineChatRequest(chatId, user.sub);
+  }
+
   @Get(':id/messages')
   @ApiOperation({ summary: 'Retrieve the message history for a specific chat' })
   @ApiResponse({ status: 200, description: 'Returns list of messages.' })

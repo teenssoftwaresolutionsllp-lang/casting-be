@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ForbiddenException, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ForbiddenException, BadRequestException } from '@nestjs/common';
 import { VideoRepository } from './video.repository.js';
 import { NotificationService } from '../notifications/notification.service.js';
 import { CreateVideoDto } from './dto/create-video.dto.js';
@@ -8,6 +8,7 @@ import { screenUgcText } from '../moderation/content-screening.js';
 
 @Injectable()
 export class VideoService {
+  private readonly logger = new Logger(VideoService.name);
   private readonly defaultProfilePic = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80';
 
   constructor(
@@ -26,7 +27,7 @@ export class VideoService {
         desc: dto.desc,
         url: dto.url,
         thumb: dto.thumb,
-        moderationStatus: 'pending',
+        moderationStatus: screening.flagged ? 'pending' : 'approved',
       },
       ...(screening.flagged ? [screening.reason] : []),
     );
@@ -299,16 +300,35 @@ export class VideoService {
       throw new ForbiddenException('You cannot interact with a blocked account.');
     }
 
-    const screening = screenUgcText(dto.text);
     const comment = await this.videoRepository.createComment(
       {
         videoId,
         userId,
         text: dto.text,
-        moderationStatus: 'pending',
+        moderationStatus: 'approved',
       },
-      ...(screening.flagged ? [screening.reason] : []),
     );
+    if (video.creatorId !== userId) {
+      this.notificationService
+        .createNotification(
+          video.creatorId,
+          'New comment',
+          'Someone commented on your post.',
+          {
+            actorId: userId,
+            type: 'POST_COMMENTED',
+            entityType: 'VIDEO',
+            entityId: videoId,
+          },
+        )
+        .catch((error: unknown) =>
+          this.logger.error(
+            `Failed to notify post owner: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          ),
+        );
+    }
     return comment;
   }
 

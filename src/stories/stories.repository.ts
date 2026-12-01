@@ -239,7 +239,7 @@ export class StoriesRepository {
     storyId: string,
     userId: string,
     text: string,
-    moderationStatus: 'pending' | 'approved' = 'pending',
+    moderationStatus: 'pending' | 'approved' = 'approved',
     moderationReason = 'manual_review_required',
   ) {
     return this.db.transaction(async (tx) => {

@@ -143,14 +143,14 @@ describe('UserService', () => {
     );
   });
 
-  it('queues profile for moderation when stageName is updated', async () => {
+  it('publishes ordinary profile edits immediately', async () => {
     const repository = {
-      updateProfileWithReview: jest.fn().mockResolvedValue({
+      update: jest.fn().mockResolvedValue({
         id: 'user-1',
         stageName: 'New Stage Name',
-        profileModerationStatus: 'pending',
+        profileModerationStatus: 'approved',
       }),
-      update: jest.fn(),
+      updateProfileWithReview: jest.fn(),
     } as any;
     const service = new UserService(
       repository,
@@ -160,10 +160,10 @@ describe('UserService', () => {
     const updated = await service.updateProfile('user-1', {
       stageName: 'New Stage Name',
     });
-    expect(updated.profileModerationStatus).toBe('pending');
-    expect(repository.updateProfileWithReview).toHaveBeenCalledWith('user-1', {
+    expect(updated.profileModerationStatus).toBe('approved');
+    expect(repository.update).toHaveBeenCalledWith('user-1', {
       stageName: 'New Stage Name',
     });
-    expect(repository.update).not.toHaveBeenCalled();
+    expect(repository.updateProfileWithReview).not.toHaveBeenCalled();
   });
 });

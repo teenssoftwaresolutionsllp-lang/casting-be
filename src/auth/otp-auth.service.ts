@@ -12,7 +12,6 @@ import { USER_ROLES } from '../users/user-roles';
 import { normalizePhone, maskPhone } from './phone.util';
 import { Msg91Service } from './msg91.service';
 import { OtpGuardService } from './otp-guard.service';
-import { screenUgcText } from '../moderation/content-screening';
 import type { Response } from 'express';
 
 @Injectable()
@@ -183,7 +182,6 @@ export class OtpAuthService {
 
     try {
       const trkCode = await this.userRepository.generateTrkCode();
-      const screening = screenUgcText(username, fullName);
       const user = await this.userRepository.createWithTerms({
         username,
         email,
@@ -193,8 +191,8 @@ export class OtpAuthService {
         phone,
         phoneVerifiedAt: new Date(),
         trkCode,
-        profileModerationStatus: 'pending',
-      }, termsVersion, ...(screening.flagged ? [screening.reason] : []));
+        profileModerationStatus: 'approved',
+      }, termsVersion);
       return this.issueTokens(user);
     } catch (error) {
       if (

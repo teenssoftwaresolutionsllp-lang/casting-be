@@ -37,7 +37,10 @@ describe('AuthService registration', () => {
 
     expect(userRepository.findByEmail).not.toHaveBeenCalled();
     expect(userRepository.createWithTerms).toHaveBeenCalledWith(
-      expect.objectContaining({ email: null }),
+      expect.objectContaining({
+        email: null,
+        profileModerationStatus: 'approved',
+      }),
       '1.0',
     );
     expect(jwtService.signAsync).toHaveBeenCalledWith(

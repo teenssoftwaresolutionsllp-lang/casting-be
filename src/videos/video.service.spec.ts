@@ -4,6 +4,7 @@ import { VideoService } from './video.service';
 describe('VideoService', () => {
   let service: VideoService;
   let repository: {
+    create: jest.Mock;
     findAllWithUserLike: jest.Mock;
     findById: jest.Mock;
     deleteByIdAndCreator: jest.Mock;
@@ -27,6 +28,7 @@ describe('VideoService', () => {
 
   beforeEach(() => {
     repository = {
+      create: jest.fn(),
       findAllWithUserLike: jest.fn().mockResolvedValue([]),
       findById: jest.fn(),
       deleteByIdAndCreator: jest.fn(),
@@ -51,6 +53,39 @@ describe('VideoService', () => {
       repository as any,
       notificationService as any,
       s3 as any,
+    );
+  });
+
+  it('publishes ordinary video and photo posts immediately', async () => {
+    repository.create.mockImplementation(async (post) => post);
+
+    await service.createVideo('creator-id', {
+      category: 'Films',
+      title: 'My short film',
+      desc: 'A new scene',
+      url: 'videos/film.mp4',
+      thumb: 'videos/film.jpg',
+    });
+
+    expect(repository.create).toHaveBeenCalledWith(
+      expect.objectContaining({ moderationStatus: 'approved' }),
+    );
+  });
+
+  it('holds only suspicious video/photo text for administrator review', async () => {
+    repository.create.mockImplementation(async (post) => post);
+
+    await service.createVideo('creator-id', {
+      category: 'Photos',
+      title: 'Earn $500 daily',
+      desc: 'Contact me',
+      url: 'photos/promo.jpg',
+      thumb: 'photos/promo.jpg',
+    });
+
+    expect(repository.create).toHaveBeenCalledWith(
+      expect.objectContaining({ moderationStatus: 'pending' }),
+      'flagged_text_review',
     );
   });
 
@@ -198,7 +233,7 @@ describe('VideoService', () => {
     );
   });
 
-  it('holds a new comment for moderation before publication', async () => {
+  it('publishes a new comment and notifies the post owner', async () => {
     repository.findById.mockResolvedValue({ creatorId: 'owner-id' });
     repository.createComment.mockResolvedValue({ id: 'comment-id' });
 
@@ -208,9 +243,14 @@ describe('VideoService', () => {
       videoId: 'post-id',
       userId: 'actor-id',
       text: 'Nice work',
-      moderationStatus: 'pending',
+      moderationStatus: 'approved',
     });
-    expect(notificationService.createNotification).not.toHaveBeenCalled();
+    expect(notificationService.createNotification).toHaveBeenCalledWith(
+      'owner-id',
+      'New comment',
+      'Someone commented on your post.',
+      expect.objectContaining({ type: 'POST_COMMENTED' }),
+    );
   });
 
   it('does not notify when a concurrent like was already inserted', async () => {
