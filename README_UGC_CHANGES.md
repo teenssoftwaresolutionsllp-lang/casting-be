@@ -3,7 +3,8 @@
 This document summarizes the backend UGC safeguards and the Hotfix 2.0 changes
 that restore normal publishing behavior and add recipient-approved chat
 requests. It supplements the main [README](./README.md); it does not replace it.
-Hotfix 2.0 is currently local/uncommitted; its migration has not been run.
+Hotfix 2.0 was deployed from commit `f896927`; migration `0012` completed and
+the deployment health check passed.
 
 ## Scope
 
@@ -105,7 +106,7 @@ project.
     visibility backfill)
 - Earlier migration work was run against the database configured by the local
   `.env`; that does not confirm a separate production/EC2 database is migrated.
-  Hotfix migration `0012` has **not** been run.
+  Hotfix migration `0012` was applied successfully by the Hotfix 2.0 deployment.
 - CI now packages the successful build output and deploys that artifact to EC2,
   avoiding a second memory-intensive build on the server. EC2 still installs
   dependencies and runs database migrations before restart.
@@ -177,9 +178,10 @@ and still requires acceptance.
 
 - Hotfix 2.0: NestJS build passed; all 176 backend Jest tests passed.
 - `npx drizzle-kit check` passed and `git diff --check` passed.
-- CI artifact packaging layout and deployment workflow syntax were validated
-  locally; the updated deployment workflow itself has not yet run.
-- The new migration has not been applied to any database.
+- CI artifact packaging layout and deployment workflow syntax passed local
+  validation; the updated GitHub Actions workflow completed successfully.
+- Migration `0012` completed on the deployment database, PM2 restarted, and the
+  deployment health check passed.
 - Local signup returned `201 Created` using the active Terms version; the
   temporary test account was deleted afterward.
 - Local `GET /auth/terms` returned version `1.0`.
