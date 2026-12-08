@@ -1,10 +1,11 @@
-import { Injectable, Logger, NotFoundException, ForbiddenException, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ForbiddenException, BadRequestException, Optional } from '@nestjs/common';
 import { VideoRepository } from './video.repository.js';
 import { NotificationService } from '../notifications/notification.service.js';
 import { CreateVideoDto } from './dto/create-video.dto.js';
 import { CreateCommentDto } from './dto/create-comment.dto.js';
 import { S3Service } from '../storage/s3.service.js';
 import { screenUgcText } from '../moderation/content-screening.js';
+import { VideoTranscoderService } from './video-transcoder.service.js';
 
 @Injectable()
 export class VideoService {
@@ -15,6 +16,7 @@ export class VideoService {
     private readonly videoRepository: VideoRepository,
     private readonly notificationService: NotificationService,
     private readonly s3: S3Service,
+    @Optional() private readonly transcoder?: VideoTranscoderService,
   ) {}
 
   async createVideo(creatorId: string, dto: CreateVideoDto) {
@@ -27,13 +29,57 @@ export class VideoService {
         desc: dto.desc,
         url: dto.url,
         thumb: dto.thumb,
+        processingStatus: dto.category === 'Photos' ? 'ready' : 'pending',
         moderationStatus: screening.flagged ? 'pending' : 'approved',
       },
       ...(screening.flagged ? [screening.reason] : []),
     );
+
+    if (created.id && dto.category !== 'Photos') {
+      this.transcoder?.enqueue(created.id);
+    }
+
     return {
       ...created,
       key: created.url,
+    };
+  }
+
+  private async formatVideoItem(v: any, liked: boolean) {
+    const [creatorPic, rawUrl, hlsUrl, optimizedUrl, thumb] = await Promise.all([
+      this.s3.resolveUrl(v.creatorPic),
+      this.s3.resolveUrl(v.url),
+      v.hlsUrl ? this.s3.resolveUrl(v.hlsUrl) : Promise.resolve(null),
+      v.optimizedUrl ? this.s3.resolveUrl(v.optimizedUrl) : Promise.resolve(null),
+      this.s3.resolveUrl(v.thumb),
+    ]);
+
+    const resolvedRaw = rawUrl ?? v.url;
+    const resolvedOptimized = optimizedUrl ?? null;
+
+    return {
+      id: v.id,
+      category: v.category,
+      creatorId: v.creatorId,
+      creatorName: v.creatorName || 'Anonymous',
+      creatorPic: creatorPic || this.defaultProfilePic,
+      creatorCategory: v.creatorCategory || 'Actor',
+      title: v.title,
+      desc: v.desc,
+      url: resolvedOptimized ?? resolvedRaw,
+      rawUrl: resolvedRaw,
+      optimizedUrl: resolvedOptimized,
+      hlsUrl: hlsUrl ?? null,
+      thumb: thumb ?? v.thumb,
+      key: v.url,
+      processingStatus: v.processingStatus ?? 'pending',
+      width: v.width ?? null,
+      height: v.height ?? null,
+      durationSec: v.durationSec ?? null,
+      likesCount: v.likesCount,
+      viewsCount: v.viewsCount,
+      liked,
+      createdAt: v.createdAt,
     };
   }
 
@@ -66,23 +112,7 @@ export class VideoService {
     );
 
     return Promise.all(
-      list.map(async (v) => ({
-        id: v.id,
-        category: v.category,
-        creatorId: v.creatorId,
-        creatorName: v.creatorName || 'Anonymous',
-        creatorPic: (await this.s3.resolveUrl(v.creatorPic)) || this.defaultProfilePic,
-        creatorCategory: v.creatorCategory || 'Actor',
-        title: v.title,
-        desc: v.desc,
-        url: (await this.s3.resolveUrl(v.url)) ?? v.url,
-        thumb: (await this.s3.resolveUrl(v.thumb)) ?? v.thumb,
-        key: v.url,
-        likesCount: v.likesCount,
-        viewsCount: v.viewsCount,
-        liked: !!v.likedUserId,
-        createdAt: v.createdAt,
-      })),
+      list.map((v) => this.formatVideoItem(v, !!v.likedUserId)),
     );
   }
 
@@ -115,23 +145,7 @@ export class VideoService {
     const liked = userId
       ? await this.videoRepository.hasLiked(v.id, userId)
       : false;
-    return {
-      id: v.id,
-      category: v.category,
-      creatorId: v.creatorId,
-      creatorName: v.creatorName || 'Anonymous',
-      creatorPic: (await this.s3.resolveUrl(v.creatorPic)) || this.defaultProfilePic,
-      creatorCategory: v.creatorCategory || 'Actor',
-      title: v.title,
-      desc: v.desc,
-      url: (await this.s3.resolveUrl(v.url)) ?? v.url,
-      thumb: (await this.s3.resolveUrl(v.thumb)) ?? v.thumb,
-      key: v.url,
-      likesCount: v.likesCount,
-      viewsCount: v.viewsCount,
-      liked,
-      createdAt: v.createdAt,
-    };
+    return this.formatVideoItem(v, liked);
   }
 
   async deleteVideo(videoId: string, userId: string) {
@@ -153,12 +167,55 @@ export class VideoService {
     if (video.thumb !== video.url && this.s3.isS3Key(video.thumb)) {
       await this.s3.delete(video.thumb).catch(() => undefined);
     }
+    if (this.transcoder && this.s3.deletePrefix) {
+      const processedPrefix = this.transcoder.getProcessedPrefix(videoId);
+      await this.s3.deletePrefix(processedPrefix).catch(() => undefined);
+    }
 
     const deleted = await this.videoRepository.deleteByIdAndCreator(videoId, userId);
     if (!deleted) {
       throw new NotFoundException(`Video with ID ${videoId} not found.`);
     }
     return { deleted: true };
+  }
+
+  async requestUploadUrl(mimeType: string, filename?: string) {
+    const normalizedMime = (mimeType || '').trim().toLowerCase();
+    if (
+      !normalizedMime.startsWith('video/') &&
+      normalizedMime !== 'application/octet-stream'
+    ) {
+      throw new BadRequestException(
+        'mimeType must be a valid video MIME type (e.g. video/mp4)',
+      );
+    }
+    return this.s3.createPresignedPutUrl({
+      folder: 'videos',
+      mimeType: normalizedMime,
+      filename,
+    });
+  }
+
+  async triggerProcessing(videoId: string, userId: string, force = false) {
+    const video = await this.videoRepository.findById(videoId);
+    if (!video || video.moderationStatus === 'removed') {
+      throw new NotFoundException(`Video with ID ${videoId} not found.`);
+    }
+    if (video.creatorId !== userId) {
+      throw new ForbiddenException('You can only process your own videos.');
+    }
+    if (video.category === 'Photos') {
+      throw new BadRequestException('Photos do not require video transcoding.');
+    }
+    this.transcoder?.enqueue(videoId, { force });
+    return { id: videoId, processingStatus: 'processing' };
+  }
+
+  async handleMediaConvertWebhook(payload: Record<string, any>) {
+    if (!this.transcoder) {
+      return { updated: false, reason: 'transcoder_unavailable' };
+    }
+    return this.transcoder.handleMediaConvertWebhook(payload);
   }
 
   async toggleLikeVideo(videoId: string, userId: string) {

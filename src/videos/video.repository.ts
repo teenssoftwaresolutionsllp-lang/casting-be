@@ -40,6 +40,12 @@ export class VideoRepository {
         desc: schema.videos.desc,
         url: schema.videos.url,
         thumb: schema.videos.thumb,
+        hlsUrl: schema.videos.hlsUrl,
+        optimizedUrl: schema.videos.optimizedUrl,
+        processingStatus: schema.videos.processingStatus,
+        width: schema.videos.width,
+        height: schema.videos.height,
+        durationSec: schema.videos.durationSec,
         viewsCount: schema.videos.viewsCount,
         likesCount: schema.videos.likesCount,
         moderationStatus: schema.videos.moderationStatus,
@@ -75,6 +81,12 @@ export class VideoRepository {
         desc: schema.videos.desc,
         url: schema.videos.url,
         thumb: schema.videos.thumb,
+        hlsUrl: schema.videos.hlsUrl,
+        optimizedUrl: schema.videos.optimizedUrl,
+        processingStatus: schema.videos.processingStatus,
+        width: schema.videos.width,
+        height: schema.videos.height,
+        durationSec: schema.videos.durationSec,
         viewsCount: schema.videos.viewsCount,
         likesCount: schema.videos.likesCount,
         createdAt: schema.videos.createdAt,
@@ -108,6 +120,12 @@ export class VideoRepository {
         desc: schema.videos.desc,
         url: schema.videos.url,
         thumb: schema.videos.thumb,
+        hlsUrl: schema.videos.hlsUrl,
+        optimizedUrl: schema.videos.optimizedUrl,
+        processingStatus: schema.videos.processingStatus,
+        width: schema.videos.width,
+        height: schema.videos.height,
+        durationSec: schema.videos.durationSec,
         viewsCount: schema.videos.viewsCount,
         likesCount: schema.videos.likesCount,
         createdAt: schema.videos.createdAt,
@@ -145,6 +163,77 @@ export class VideoRepository {
       orderedQuery.limit(pagination.limit).offset(pagination.offset);
     }
     return orderedQuery;
+  }
+
+  async updateProcessingStatus(
+    id: string,
+    processingStatus: 'pending' | 'processing' | 'ready' | 'failed',
+  ) {
+    await this.db
+      .update(schema.videos)
+      .set({ processingStatus })
+      .where(eq(schema.videos.id, id));
+  }
+
+  async updateProcessingResult(
+    id: string,
+    data: {
+      processingStatus: 'pending' | 'processing' | 'ready' | 'failed';
+      hlsUrl?: string | null;
+      optimizedUrl?: string | null;
+      thumb?: string;
+      width?: number | null;
+      height?: number | null;
+      durationSec?: number | null;
+    },
+  ) {
+    const patch: Partial<typeof schema.videos.$inferInsert> = {
+      processingStatus: data.processingStatus,
+    };
+    if (data.hlsUrl !== undefined) patch.hlsUrl = data.hlsUrl;
+    if (data.optimizedUrl !== undefined) patch.optimizedUrl = data.optimizedUrl;
+    if (data.thumb !== undefined) patch.thumb = data.thumb;
+    if (data.width !== undefined) patch.width = data.width;
+    if (data.height !== undefined) patch.height = data.height;
+    if (data.durationSec !== undefined) patch.durationSec = data.durationSec;
+
+    const [updated] = await this.db
+      .update(schema.videos)
+      .set(patch)
+      .where(eq(schema.videos.id, id))
+      .returning();
+    return updated || null;
+  }
+
+  async findPendingForTranscoding(options?: { force?: boolean; limit?: number }) {
+    const conditions = [ne(schema.videos.category, 'Photos')];
+    if (!options?.force) {
+      conditions.push(
+        or(
+          inArray(schema.videos.processingStatus, ['pending', 'failed']),
+          sql`${schema.videos.optimizedUrl} is null`,
+        )!,
+      );
+    }
+
+    const query = this.db
+      .select({
+        id: schema.videos.id,
+        category: schema.videos.category,
+        url: schema.videos.url,
+        thumb: schema.videos.thumb,
+        hlsUrl: schema.videos.hlsUrl,
+        optimizedUrl: schema.videos.optimizedUrl,
+        processingStatus: schema.videos.processingStatus,
+      })
+      .from(schema.videos)
+      .where(and(...conditions))
+      .orderBy(desc(schema.videos.createdAt));
+
+    if (options?.limit && options.limit > 0) {
+      query.limit(options.limit);
+    }
+    return query;
   }
 
   async incrementViews(id: string) {

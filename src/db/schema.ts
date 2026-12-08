@@ -319,6 +319,12 @@ export const videos = pgTable('videos', {
   desc: text('desc').notNull(),
   url: text('url').notNull(), // S3 object key or legacy media URL
   thumb: text('thumb').notNull(), // S3 object key or legacy thumbnail URL
+  hlsUrl: text('hls_url'), // S3 key or URL to HLS master.m3u8
+  optimizedUrl: text('optimized_url'), // S3 key or URL to faststart 720p H.264 MP4
+  processingStatus: text('processing_status').default('pending').notNull(),
+  width: integer('width'),
+  height: integer('height'),
+  durationSec: real('duration_sec'),
   moderationStatus: text('moderation_status').default('approved').notNull(),
   viewsCount: integer('views_count').default(0).notNull(),
   likesCount: integer('likes_count').default(0).notNull(),
@@ -328,6 +334,15 @@ export const videos = pgTable('videos', {
     'videos_moderation_status_check',
     sql`${table.moderationStatus} in ('pending', 'approved', 'removed')`,
   ),
+  check(
+    'videos_processing_status_check',
+    sql`${table.processingStatus} in ('pending', 'processing', 'ready', 'failed')`,
+  ),
+  index('videos_feed_moderation_created_idx').on(
+    table.moderationStatus,
+    table.createdAt,
+  ),
+  index('videos_creator_created_idx').on(table.creatorId, table.createdAt),
 ]);
 
 // ==========================================

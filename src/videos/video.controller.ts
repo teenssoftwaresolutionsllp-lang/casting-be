@@ -5,6 +5,9 @@ import {
   Delete,
   Body,
   BadRequestException,
+  ForbiddenException,
+  Headers,
+  Optional,
   Param,
   ParseUUIDPipe,
   Query,
@@ -14,8 +17,10 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { VideoService } from './video.service';
+import { VideoTranscoderService } from './video-transcoder.service';
 import { CreateVideoDto } from './dto/create-video.dto';
 import { CreateCommentDto } from './dto/create-comment.dto';
+import { CreateUploadUrlDto } from './dto/create-upload-url.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
@@ -23,7 +28,34 @@ import { CurrentUser } from '../auth/current-user.decorator';
 @ApiTags('Videos')
 @Controller('videos')
 export class VideoController {
-  constructor(private readonly videoService: VideoService) {}
+  constructor(
+    private readonly videoService: VideoService,
+    @Optional() private readonly transcoder?: VideoTranscoderService,
+  ) {}
+
+  @Post('upload-url')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Generate a presigned S3 PUT URL for direct video upload' })
+  @ApiResponse({ status: 200, description: 'Presigned upload URL generated.' })
+  async createUploadUrl(@Body() dto: CreateUploadUrlDto) {
+    return this.videoService.requestUploadUrl(dto.mimeType, dto.filename);
+  }
+
+  @Post('mediaconvert-webhook')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Receive AWS MediaConvert job completion webhook' })
+  async mediaConvertWebhook(
+    @Body() payload: Record<string, any>,
+    @Headers('x-webhook-secret') secret?: string,
+  ) {
+    const expected = this.transcoder?.getWebhookSecret();
+    if (expected && secret !== expected) {
+      throw new ForbiddenException('Invalid webhook secret');
+    }
+    return this.videoService.handleMediaConvertWebhook(payload);
+  }
 
   @Post()
   @ApiBearerAuth()
@@ -38,7 +70,7 @@ export class VideoController {
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Retrieve video feeds' })
   @ApiQuery({ name: 'category', required: false, description: 'Filter videos by category' })
-  @ApiQuery({ name: 'limit', required: false, type: Number, description: 'Number of videos to return (default 4, maximum 100)' })
+  @ApiQuery({ name: 'limit', required: false, type: Number, description: 'Number of videos to return (default 10, maximum 100)' })
   @ApiQuery({ name: 'offset', required: false, type: Number, description: 'Number of videos to skip (default 0)' })
   @ApiResponse({ status: 200, description: 'Returns video list annotated with liked state.' })
   async findAll(
@@ -48,7 +80,7 @@ export class VideoController {
     @Query('offset') offset?: string,
   ) {
     return this.videoService.findAll(user?.sub, category, {
-      limit: limit === undefined ? 4 : this.parsePaginationValue('limit', limit),
+      limit: limit === undefined ? 10 : this.parsePaginationValue('limit', limit),
       offset: offset === undefined ? 0 : this.parsePaginationValue('offset', offset),
     });
   }
@@ -79,6 +111,20 @@ export class VideoController {
   @ApiResponse({ status: 200, description: 'Post deleted.' })
   async delete(@CurrentUser() user: any, @Param('id', ParseUUIDPipe) id: string) {
     return this.videoService.deleteVideo(id, user.sub);
+  }
+
+  @Post(':id/process')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: 'Trigger or retry adaptive video transcoding' })
+  @ApiResponse({ status: 202, description: 'Transcoding queued.' })
+  async triggerProcess(
+    @CurrentUser() user: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('force') force?: string,
+  ) {
+    return this.videoService.triggerProcessing(id, user.sub, force === 'true');
   }
 
   @Post(':id/like')
