@@ -5,6 +5,7 @@ import { useContainer } from 'class-validator';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import * as express from 'express';
 import { join } from 'path';
+import { S3Service } from './storage/s3.service';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -21,6 +22,31 @@ async function bootstrap() {
     '/api/docs',
     express.static(join(process.cwd(), 'public', 'api', 'docs')),
   );
+
+  const s3Service = app.get(S3Service);
+  if (s3Service.isLocalStorageEnabled()) {
+    app.use(
+      '/media-local',
+      express.static(s3Service.getLocalStorageDir(), {
+        acceptRanges: true,
+        setHeaders: (res, filePath) => {
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.setHeader(
+            'Access-Control-Expose-Headers',
+            'Content-Length, Content-Range, Accept-Ranges',
+          );
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          if (filePath.endsWith('.m3u8')) {
+            res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+          } else if (filePath.endsWith('.ts')) {
+            res.setHeader('Content-Type', 'video/mp2t');
+          } else if (filePath.endsWith('.m4s')) {
+            res.setHeader('Content-Type', 'video/iso.segment');
+          }
+        },
+      }),
+    );
+  }
 
   // Swagger Configuration
   const config = new DocumentBuilder()

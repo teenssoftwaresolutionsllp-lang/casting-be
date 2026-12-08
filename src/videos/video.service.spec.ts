@@ -1,4 +1,4 @@
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { VideoService } from './video.service';
 
 describe('VideoService', () => {
@@ -308,5 +308,89 @@ describe('VideoService', () => {
     await expect(
       service.toggleLikeComment('comment-id', 'viewer-id'),
     ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  describe('video optimization and direct upload', () => {
+    it('enqueues transcoding for uploaded videos and skips photos', async () => {
+      const transcoder = {
+        enqueue: jest.fn(),
+        getProcessedPrefix: jest.fn((id) => `casting/videos/processed/${id}`),
+        handleMediaConvertWebhook: jest.fn(),
+      };
+      const svcWithTranscoder = new VideoService(
+        repository as any,
+        notificationService as any,
+        s3 as any,
+        transcoder as any,
+      );
+      repository.create.mockImplementation(async (post) => ({
+        id: 'new-video-id',
+        ...post,
+      }));
+
+      await svcWithTranscoder.createVideo('creator-id', {
+        category: 'Films',
+        title: 'Reel',
+        desc: 'Desc',
+        url: 'videos/raw.mov',
+        thumb: 'videos/raw.mov',
+      });
+      expect(transcoder.enqueue).toHaveBeenCalledWith('new-video-id');
+
+      transcoder.enqueue.mockClear();
+      await svcWithTranscoder.createVideo('creator-id', {
+        category: 'Photos',
+        title: 'Headshot',
+        desc: 'Photo',
+        url: 'photos/p.jpg',
+        thumb: 'photos/p.jpg',
+      });
+      expect(transcoder.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('prefers optimizedUrl for playback url while exposing hlsUrl and rawUrl', async () => {
+      repository.findById.mockResolvedValue({
+        id: 'vid-1',
+        creatorId: 'owner-id',
+        category: 'Films',
+        title: 'Scene',
+        desc: 'Monologue',
+        url: 'videos/raw.mov',
+        thumb: 'videos/processed/vid-1/thumb.jpg',
+        hlsUrl: 'videos/processed/vid-1/hls/master.m3u8',
+        optimizedUrl: 'videos/processed/vid-1/optimized.mp4',
+        processingStatus: 'ready',
+        width: 720,
+        height: 1280,
+        durationSec: 12.5,
+        likesCount: 3,
+        viewsCount: 10,
+      });
+
+      const res = await service.findOne('vid-1');
+      expect(res.url).toBe('https://s3.example.com/videos/processed/vid-1/optimized.mp4');
+      expect(res.rawUrl).toBe('https://s3.example.com/videos/raw.mov');
+      expect(res.optimizedUrl).toBe('https://s3.example.com/videos/processed/vid-1/optimized.mp4');
+      expect(res.hlsUrl).toBe('https://s3.example.com/videos/processed/vid-1/hls/master.m3u8');
+      expect(res.processingStatus).toBe('ready');
+    });
+
+    it('validates MIME type on requestUploadUrl', async () => {
+      (s3 as any).createPresignedPutUrl = jest.fn().mockResolvedValue({
+        key: 'videos/direct.mp4',
+        uploadUrl: 'https://s3.put/videos/direct.mp4',
+        publicUrl: 'https://cdn/videos/direct.mp4',
+        expiresIn: 900,
+        requiredHeaders: { 'Content-Type': 'video/mp4' },
+      });
+
+      await expect(service.requestUploadUrl('image/png', 'pic.png')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+
+      await expect(service.requestUploadUrl('video/mp4', 'reel.mp4')).resolves.toEqual(
+        expect.objectContaining({ key: 'videos/direct.mp4' }),
+      );
+    });
   });
 });

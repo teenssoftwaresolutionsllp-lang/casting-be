@@ -8,7 +8,11 @@ jest.mock('@aws-sdk/client-s3', () => {
       send: jest.fn().mockResolvedValue({}),
     })),
     DeleteObjectCommand: jest.fn().mockImplementation((args) => args),
+    DeleteObjectsCommand: jest.fn().mockImplementation((args) => args),
     GetObjectCommand: jest.fn().mockImplementation((args) => args),
+    ListObjectsV2Command: jest.fn().mockImplementation((args) => args),
+    PutBucketCorsCommand: jest.fn().mockImplementation((args) => args),
+    PutObjectCommand: jest.fn().mockImplementation((args) => args),
   };
 });
 
@@ -160,6 +164,136 @@ describe('S3Service', () => {
         expect(info?.path).toBe(fakeFile.url);
         done();
       });
+    });
+  });
+
+  describe('immutable cache, presigned PUT, prefix delete & CORS', () => {
+    it('sets long-lived immutable CacheControl on uploaded objects', async () => {
+      const { Upload } = require('@aws-sdk/lib-storage');
+      const stream = Readable.from(Buffer.from('video-bytes'));
+      await service.upload(stream, 'videos', 'video/mp4', 'clip.mp4');
+
+      expect(Upload).toHaveBeenCalledWith(
+        expect.objectContaining({
+          params: expect.objectContaining({
+            CacheControl: 'public, max-age=31536000, immutable',
+            ContentType: 'video/mp4',
+          }),
+        }),
+      );
+    });
+
+    it('re-resolves URLs hosted on configured CLOUDFRONT_DOMAIN cleanly', async () => {
+      const cfService = new S3Service(
+        new ConfigService({
+          AWS_REGION: 'ap-southeast-2',
+          S3_BUCKET: 'casting-app-s3',
+          CLOUDFRONT_DOMAIN: 'cdn.casting.example.com',
+        }),
+      );
+      await expect(
+        cfService.resolveUrl('https://cdn.casting.example.com/casting/videos/clip.mp4'),
+      ).resolves.toBe('https://cdn.casting.example.com/casting/videos/clip.mp4');
+    });
+
+    it('creates presigned PUT URLs for direct client video uploads', async () => {
+      const res = await service.createPresignedPutUrl({
+        folder: 'videos',
+        mimeType: 'video/quicktime',
+        filename: 'reel.mov',
+      });
+
+      expect(res.key).toMatch(/^casting\/videos\/[a-f0-9-]+\.mov$/);
+      expect(res.uploadUrl).toContain(res.key);
+      expect(res.requiredHeaders).toEqual({
+        'Content-Type': 'video/quicktime',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      });
+    });
+
+    it('deletes objects under a prefix in batches', async () => {
+      const mockSend = (service as any).client.send as jest.Mock;
+      mockSend
+        .mockResolvedValueOnce({
+          Contents: [
+            { Key: 'casting/videos/processed/v1/optimized.mp4' },
+            { Key: 'casting/videos/processed/v1/hls/master.m3u8' },
+          ],
+          IsTruncated: false,
+        })
+        .mockResolvedValueOnce({});
+
+      await expect(
+        service.deletePrefix('casting/videos/processed/v1'),
+      ).resolves.toBe(2);
+    });
+
+    it('applies S3 bucket CORS configuration exposing Range headers', async () => {
+      const { PutBucketCorsCommand } = require('@aws-sdk/client-s3');
+      await service.ensureBucketCors(['https://treeko.in']);
+      expect(PutBucketCorsCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          Bucket: 'casting-app-s3',
+          CORSConfiguration: expect.objectContaining({
+            CORSRules: [
+              expect.objectContaining({
+                AllowedMethods: ['GET', 'HEAD', 'PUT', 'POST'],
+                AllowedOrigins: ['https://treeko.in'],
+                ExposeHeaders: expect.arrayContaining([
+                  'Accept-Ranges',
+                  'Content-Range',
+                  'Content-Length',
+                ]),
+              }),
+            ],
+          }),
+        }),
+      );
+    });
+  });
+
+  describe('USE_LOCAL_STORAGE=true dev fallback', () => {
+    it('writes, downloads, resolves, and deletes files locally without AWS credentials', async () => {
+      const fs = require('fs');
+      const os = require('os');
+      const path = require('path');
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's3-local-test-'));
+
+      try {
+        const localService = new S3Service(
+          new ConfigService({
+            USE_LOCAL_STORAGE: 'true',
+            LOCAL_STORAGE_DIR: dir,
+            PUBLIC_BASE_URL: 'http://localhost:3000',
+            CLOUDFRONT_DOMAIN: 'cdn.ignored.example.com',
+            S3_KEY_PREFIX: 'casting/',
+          }),
+        );
+        localService.onModuleInit();
+
+        expect(localService.isLocalStorageEnabled()).toBe(true);
+        const uploaded = await localService.upload(
+          Buffer.from('hello-local-video'),
+          'videos',
+          'video/mp4',
+          'demo.mp4',
+        );
+
+        expect(uploaded.key).toMatch(/^casting\/videos\/[a-f0-9-]+\.mp4$/);
+        expect(uploaded.url).toBe(`http://localhost:3000/media-local/${uploaded.key}`);
+        await expect(
+          localService.resolveUrl(`http://10.0.2.2:3000/media-local/${uploaded.key}`),
+        ).resolves.toBe(uploaded.url);
+
+        const copyDest = path.join(dir, 'downloaded.mp4');
+        await localService.downloadToFile(uploaded.key, copyDest);
+        expect(fs.readFileSync(copyDest, 'utf8')).toBe('hello-local-video');
+
+        await expect(localService.deletePrefix('casting/videos')).resolves.toBe(1);
+        expect(fs.existsSync(path.join(dir, uploaded.key))).toBe(false);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 });

@@ -42,6 +42,7 @@ Thumbs.db
 # Temp / runtime data
 .temp/
 .tmp/
+local-uploads/
 pids/
 *.pid
 *.seed
